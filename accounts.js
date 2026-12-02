@@ -105,6 +105,7 @@ module.exports = function (app, getDb, wrap) {
         res.render('admin_account_edit', {
             flash: takeFlash(req),
             emp: { id: emp.id, name: emp.name, username: emp.username, studentId: emp.student_id || '', periods: emp.periods || '', rate: Number(emp.hourly_rate || 0).toFixed(2) },
+            periodOptions: role === 0 ? await require('./schedule').periodOptionsFor(db, id) : [], pickedPeriods: require('./schedule').parsePeriods(emp.periods),
             role, roleName: ROLE_NAMES[role], isSelf, isDistrict, isMgr: isMgr(role), roleNames: ROLE_NAMES, seePay: req.sup.can('pay_view'),
             memberships: memberships.map(a => ({ ...a, removable: unitSet.has(a.site_id + ':' + a.program_id) })),
             scopes: scopes.map(a => ({ ...a, removable: isDistrict })),
@@ -167,7 +168,13 @@ module.exports = function (app, getDb, wrap) {
 
         const prof = require('./profile');
         const studentId = req.body.student_id !== undefined ? prof.cleanId(req.body.student_id) : (emp.student_id || '');
-        const periods = req.body.periods !== undefined ? prof.cleanPeriods(req.body.periods) : (emp.periods || '');
+        let periods = req.body.periods !== undefined ? prof.cleanPeriods(req.body.periods) : (emp.periods || '');
+        if (req.body.period_pick_on === '1') {   // picked from the school's period list (nothing ticked = no time window)
+            const SCH = require('./schedule');
+            const offered = (await SCH.periodOptionsFor(db, id)).map(o => o.n);
+            const picked = [].concat(req.body.period_pick || []).map(x => parseInt(x, 10)).filter(n => offered.includes(n));
+            periods = SCH.compressPeriods(SCH.parsePeriods(emp.periods).filter(n => !offered.includes(n)).concat(picked));
+        }
 
         let newRole = oldRole;
         if (isDistrict && !isSelf && req.body.role !== undefined) {

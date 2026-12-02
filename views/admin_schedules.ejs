@@ -66,6 +66,28 @@
         <p class="hint">Early-release columns are used on the early-release days marked on the district calendar. Leave them blank to use the normal times on those days. A manager can still let one student clock in at any time for the day (see the list further down).</p>
         <button type="submit">Save <%= r.site.name %> period times</button>
     </form>
+    <form class="panel" action="/admin/schedules/assign" method="POST">
+        <h3><%= r.site.name %>: who works which period</h3>
+        <input type="hidden" name="site_id" value="<%= r.site.id %>">
+        <% if (!r.cols.length) { %>
+            <p class="hint">Save the period times above first. Then tick each student's period here, and they can only clock in during it.</p>
+        <% } else if (!r.students.length) { %>
+            <p class="hint">No students are assigned to this school that you can manage.</p>
+        <% } else { %>
+            <p class="hint">Tick the period each student works. They can clock in from the start of their first ticked period to the end of their last one, and clock out any time. A student with nothing ticked is not held to a time window.</p>
+            <div class="table-wrap"><table>
+                <thead><tr><th>Student</th><% r.cols.forEach(c => { %><th style="text-align:center">Period <%= c.n %><br><span class="hint" style="font-weight:400"><%= c.start %> - <%= c.end %></span></th><% }) %></tr></thead>
+                <tbody>
+                <% r.students.forEach(st => { %>
+                    <tr><td><%= st.name %><input type="hidden" name="ids" value="<%= st.id %>"></td>
+                    <% r.cols.forEach(c => { %><td style="text-align:center"><input type="checkbox" name="p_<%= st.id %>" value="<%= c.n %>" <%= st.set.includes(c.n) ? 'checked' : '' %> aria-label="<%= st.name %> works period <%= c.n %>"></td><% }) %>
+                    </tr>
+                <% }) %>
+                </tbody>
+            </table></div>
+            <button type="submit">Save <%= r.site.name %> assignments</button>
+        <% } %>
+    </form>
     <% }) %>
 
     <div class="panel">

@@ -152,6 +152,21 @@ async function personalWindows(db, employeeId, info) {
     windows.sort((x, y) => toMin(x.start) - toMin(y.start));
     return { windows, site: names.join(', ') };
 }
+const compressPeriods = nums => {
+    const a = [...new Set(nums)].sort((x, y) => x - y), out = [];
+    for (let i = 0; i < a.length;) { let j = i; while (j + 1 < a.length && a[j + 1] === a[j] + 1) j++; out.push(j > i ? a[i] + '-' + a[j] : String(a[i])); i = j + 1; }
+    return out.join(', ');
+};
+// The period choices shown for one account: [{ n, start, end, label, site }] from the schools it works at.
+async function periodOptionsFor(db, employeeId) {
+    const a = await getAssignment(db, employeeId);
+    const m = /^site:(\d+)$/.exec(a);
+    const sites = m ? await db.all('SELECT id, name FROM sites WHERE id = ?', [parseInt(m[1], 10)])
+        : await db.all('SELECT DISTINCT s.id, s.name FROM memberships x JOIN sites s ON s.id = x.site_id WHERE x.employee_id = ?', [employeeId]);
+    const out = [];
+    for (const st of sites) { const b = await getBell(db, st.id); for (const n of Object.keys(b.reg).map(Number).sort((x, y) => x - y)) out.push({ n, start: b.reg[n][0], end: b.reg[n][1], start12: fmt12(b.reg[n][0]), end12: fmt12(b.reg[n][1]), site: st.name }); }
+    return out;
+}
 // Weekend: a student whose school has period times saved has no periods to clock in during. Returns the school name(s) or null.
 async function weekendBlock(db, employeeId) {
     const emp = await db.get('SELECT is_admin, is_district, periods FROM employees WHERE id = ?', [employeeId]);
@@ -336,6 +351,17 @@ function mount(app, getDb, wrap) {
         const sites = await db.all('SELECT id, name FROM sites ORDER BY name');
         const rows = [];
         for (const s of sites) rows.push({ site: s, cfg: await getSiteConfig(db, s), bell: await getBell(db, s.id) });
+        {
+            const mine = (await scope.manageableAccounts(db, req.session)).filter(a => !a.is_admin && !a.is_district && !HIDDEN_NAME.test(a.name || ''));
+            await require('./profile').ensure(db);
+            const per = new Map((await db.all('SELECT id, periods FROM employees')).map(e => [e.id, e.periods || '']));
+            const mem = await db.all('SELECT DISTINCT employee_id, site_id FROM memberships');
+            for (const r of rows) {
+                r.cols = Object.keys(r.bell.reg).map(Number).sort((x, y) => x - y).map(n => ({ n, start: fmt12(r.bell.reg[n][0]), end: fmt12(r.bell.reg[n][1]) }));
+                r.students = mine.filter(a => mem.some(m => m.employee_id === a.id && m.site_id === r.site.id)).sort((x, y) => String(x.name).localeCompare(String(y.name)))
+                    .map(a => ({ id: a.id, name: a.name, set: parsePeriods(per.get(a.id)) }));
+            }
+        }
         const t = localParts();
         const people = (await scope.manageableAccounts(db, req.session)).filter(a => !a.is_admin && !a.is_district);
         for (const p of people) p.allowed = (await getVal(db, 'sched_allow_' + p.id)) === t.date;
@@ -385,6 +411,33 @@ function mount(app, getDb, wrap) {
         const cnt = Object.keys(bell.reg).length;
         await audit(db, req.session, null, '', 'BELL_SETTINGS', site.name + ': ' + cnt + ' period time(s) saved' + (Object.keys(bell.er).length ? ', ' + Object.keys(bell.er).length + ' early-release' : ''));
         flash(req, 'Saved the ' + site.name + ' period times.' + (cnt ? ' Students at this school can now clock in only during their assigned periods.' : ' With no times saved, students are not held to their periods.'));
+        res.redirect('/admin/schedules');
+    }));
+
+    // Assign students to periods from the school grid. Only the periods shown for that school are changed.
+    app.post('/admin/schedules/assign', wrap(async (req, res) => {
+        if (!needAdmin(req, res)) return;
+        const db = getDb(), b = req.body || {};
+        const site = await db.get('SELECT id, name FROM sites WHERE id = ?', [parseInt(b.site_id, 10)]);
+        if (!site) { flash(req, 'That site was not found.', true); return res.redirect('/admin/schedules'); }
+        await require('./profile').ensure(db);
+        const bell = await getBell(db, site.id), shown = Object.keys(bell.reg).map(Number);
+        const ids = [].concat(b.ids || []).map(x => parseInt(x, 10)).filter(Boolean);
+        let changed = 0;
+        for (const id of ids) {
+            const emp = await db.get('SELECT id, name, is_admin, is_district, periods FROM employees WHERE id = ?', [id]);
+            if (!emp || emp.is_admin || emp.is_district || !(await scope.canManage(db, req.session, id))) continue;
+            const ok = await db.get('SELECT 1 AS x FROM memberships WHERE employee_id = ? AND site_id = ?', [id, site.id]);
+            if (!ok) continue;
+            const picked = [].concat(b['p_' + id] || []).map(x => parseInt(x, 10)).filter(n => shown.includes(n));
+            const keep = parsePeriods(emp.periods).filter(n => !shown.includes(n));
+            const next = compressPeriods(keep.concat(picked));
+            if (next === (emp.periods || '')) continue;
+            await db.run('UPDATE employees SET periods = ? WHERE id = ?', [next, id]);
+            await audit(db, req.session, id, emp.name, 'PERIODS_ASSIGNED', 'Periods "' + (emp.periods || '') + '" to "' + next + '"');
+            changed++;
+        }
+        flash(req, changed ? 'Saved periods for ' + changed + ' student' + (changed === 1 ? '' : 's') + '.' : 'Nothing was changed.');
         res.redirect('/admin/schedules');
     }));
 
@@ -479,4 +532,4 @@ function mount(app, getDb, wrap) {
 }
 
 module.exports = mount;
-Object.assign(module.exports, { parsePeriods, periodWindows, personalWindows, getBell, saveBell, monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
+Object.assign(module.exports, { compressPeriods, periodOptionsFor, parsePeriods, periodWindows, personalWindows, getBell, saveBell, monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
