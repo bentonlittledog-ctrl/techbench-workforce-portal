@@ -47,9 +47,13 @@
         <p class="hint">Used on the early-release days marked on the district calendar below. Leave blank to use the normal times.</p>
         <button type="submit">Save <%= r.site.name %></button>
     </form>
+    <% }) %>
+
+    <% bellRows.forEach(r => { %>
     <form class="panel" action="/admin/schedules/bell" method="POST">
-        <h3><%= r.site.name %> period times</h3>
-        <input type="hidden" name="site_id" value="<%= r.site.id %>">
+        <h3><%= r.title %> period times</h3>
+        <% if (r.noteSites) { %><p class="hint">Glacier and Flathead run the same bell schedule, so these times are entered once and apply to both schools.</p><% } %>
+        <input type="hidden" name="site_id" value="<%= r.repId %>">
         <p class="hint">What time each class period starts and ends. Each person is assigned to the parts of the day they work (see the grid below, or their account page). They can clock in from the start of their first one up to the end of their last one, and never outside it. Clocking out is allowed at any time. Slots next to each other in the day (for example Before School and 1st Period) make one window. Leave a slot blank if the school does not have it. Until times are saved here, students at this school are not held to their periods.</p>
         <div class="table-wrap"><table>
             <thead><tr><th>Part of the day</th><th>Starts</th><th>Ends</th><th>Early release starts</th><th>Early release ends</th></tr></thead>
@@ -64,11 +68,11 @@
             </tbody>
         </table></div>
         <p class="hint">Early-release columns are used on the early-release days marked on the district calendar. Leave them blank to use the normal times on those days. A manager can still let one student clock in at any time for the day (see the list further down).</p>
-        <button type="submit">Save <%= r.site.name %> period times</button>
+        <button type="submit">Save <%= r.title %> period times</button>
     </form>
     <form class="panel" action="/admin/schedules/assign" method="POST">
-        <h3><%= r.site.name %>: who works which period</h3>
-        <input type="hidden" name="site_id" value="<%= r.site.id %>">
+        <h3><%= r.title %>: who works which part of the day</h3>
+        <input type="hidden" name="site_id" value="<%= r.repId %>">
         <% if (!r.cols.length) { %>
             <p class="hint">Save the period times above first. Then tick each student's period here, and they can only clock in during it.</p>
         <% } else if (!r.students.length) { %>
@@ -85,10 +89,11 @@
                 <% }) %>
                 </tbody>
             </table></div>
-            <button type="submit">Save <%= r.site.name %> assignments</button>
+            <button type="submit">Save <%= r.title %> assignments</button>
         <% } %>
     </form>
     <% }) %>
+    <p class="hint">District Activities has no bell schedule, so there is nothing to set for it and nobody there is held to a time window.</p>
 
     <div class="panel">
         <h3>District calendar</h3>

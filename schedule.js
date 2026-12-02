@@ -128,13 +128,33 @@ function cleanBell(b) {
     }
     return out;
 }
+// Which schools share one set of period times. Glacier and Flathead run the same bell schedule, so they share one.
+// District Activities has no bell schedule at all, so nobody there is held to a period window.
+const NO_BELL = /district activities/i, SHARED_BELL = /glacier|flathead/i;
+async function bellGroup(db, siteId) {
+    const site = await db.get('SELECT id, name FROM sites WHERE id = ?', [siteId]);
+    if (!site) return null;
+    if (NO_BELL.test(site.name)) return { key: null, none: true, siteIds: [site.id], title: site.name };
+    if (SHARED_BELL.test(site.name)) {
+        const all = (await db.all('SELECT id, name FROM sites')).filter(x => SHARED_BELL.test(x.name));
+        return { key: 'gf', none: false, siteIds: all.map(x => x.id), title: 'Glacier / Flathead High Schools' };
+    }
+    return { key: String(site.id), none: false, siteIds: [site.id], title: site.name };
+}
 async function getBell(db, siteId) {
     await ensure(db);
-    const raw = await getVal(db, 'bell_' + siteId);
+    const g = await bellGroup(db, siteId);
+    if (!g || g.none) return { reg: {}, er: {} };
+    const raw = await getVal(db, 'bell_' + g.key);
     if (!raw) return { reg: {}, er: {} };
     try { return cleanBell(JSON.parse(raw)); } catch (e) { return { reg: {}, er: {} }; }
 }
-async function saveBell(db, who, siteId, bell) { await ensure(db); await setVal(db, 'bell_' + siteId, JSON.stringify(cleanBell(bell)), who); }
+async function saveBell(db, who, siteId, bell) {
+    await ensure(db);
+    const g = await bellGroup(db, siteId);
+    if (!g || g.none) return;
+    await setVal(db, 'bell_' + g.key, JSON.stringify(cleanBell(bell)), who);
+}
 const periodLabel = (a, b) => a === b ? SLOT[a].short : SLOT[a].short + ' to ' + SLOT[b].short;
 // Windows for a list of slot keys against one bell table: [{ start, end, label }]. Slots next to each other in the school day make one window.
 function periodWindows(periods, table) {
@@ -186,7 +206,8 @@ async function periodOptionsFor(db, employeeId) {
     const sites = m ? await db.all('SELECT id, name FROM sites WHERE id = ?', [parseInt(m[1], 10)])
         : await db.all('SELECT DISTINCT s.id, s.name FROM memberships x JOIN sites s ON s.id = x.site_id WHERE x.employee_id = ?', [employeeId]);
     const out = [];
-    for (const st of sites) { const b = await getBell(db, st.id); for (const sl of SLOTS) if (b.reg[sl.k]) out.push({ k: sl.k, label: sl.label, short: sl.short, start12: fmt12(b.reg[sl.k][0]), end12: fmt12(b.reg[sl.k][1]), site: st.name }); }
+    const seen = new Set();
+    for (const st of sites) { const b = await getBell(db, st.id); for (const sl of SLOTS) if (b.reg[sl.k] && !seen.has(sl.k)) { seen.add(sl.k); out.push({ k: sl.k, label: sl.label, short: sl.short, start12: fmt12(b.reg[sl.k][0]), end12: fmt12(b.reg[sl.k][1]), site: st.name }); } }
     return out;
 }
 // Weekend: a student whose school has period times saved has no periods to clock in during. Returns the school name(s) or null.
@@ -372,17 +393,25 @@ function mount(app, getDb, wrap) {
         const db = getDb(); await ensure(db);
         const sites = await db.all('SELECT id, name FROM sites ORDER BY name');
         const rows = [];
-        for (const s of sites) rows.push({ site: s, cfg: await getSiteConfig(db, s), bell: await getBell(db, s.id) });
+        for (const s of sites) rows.push({ site: s, cfg: await getSiteConfig(db, s) });
+        const bellRows = [];
         {
             const mine = (await scope.manageableAccounts(db, req.session)).filter(a => !a.is_admin && !a.is_district && !HIDDEN_NAME.test(a.name || ''));
             await require('./profile').ensure(db);
             const per = new Map((await db.all('SELECT id, periods FROM employees')).map(e => [e.id, e.periods || '']));
             const mem = await db.all('SELECT DISTINCT employee_id, site_id FROM memberships');
-            for (const r of rows) {
-                r.cols = SLOTS.filter(sl => r.bell.reg[sl.k]).map(sl => ({ k: sl.k, label: sl.label, start: fmt12(r.bell.reg[sl.k][0]), end: fmt12(r.bell.reg[sl.k][1]) }));
-                r.slots = SLOTS;
-                r.students = mine.filter(a => mem.some(m => m.employee_id === a.id && m.site_id === r.site.id)).sort((x, y) => String(x.name).localeCompare(String(y.name)))
-                    .map(a => ({ id: a.id, name: a.name, set: parsePeriods(per.get(a.id)) }));
+            const seen = new Set();
+            for (const st of sites) {
+                const g = await bellGroup(db, st.id);
+                if (!g || g.none || seen.has(g.key)) continue;
+                seen.add(g.key);
+                const bell = await getBell(db, st.id);
+                bellRows.push({
+                    title: g.title, repId: st.id, bell, slots: SLOTS, noteSites: g.siteIds.length > 1,
+                    cols: SLOTS.filter(sl => bell.reg[sl.k]).map(sl => ({ k: sl.k, label: sl.label, start: fmt12(bell.reg[sl.k][0]), end: fmt12(bell.reg[sl.k][1]) })),
+                    students: mine.filter(a => mem.some(m => m.employee_id === a.id && g.siteIds.includes(m.site_id))).sort((x, y) => String(x.name).localeCompare(String(y.name)))
+                        .map(a => ({ id: a.id, name: a.name, set: parsePeriods(per.get(a.id)) }))
+                });
             }
         }
         const t = localParts();
@@ -391,7 +420,7 @@ function mount(app, getDb, wrap) {
         const recent = await db.all("SELECT datetime(at, 'localtime') AS at, target_name, action, details FROM audit_log WHERE action IN ('OFF_SCHEDULE_PUNCH','PUNCH_BLOCKED') ORDER BY id DESC LIMIT 40");
         await ensureCalendar(db);
         const calendar = await db.all("SELECT date, kind, note FROM school_calendar WHERE date >= ? ORDER BY date", [t.date]);
-        res.render('admin_schedules', { flash: takeFlash(req), calendar, KIND_NAMES, rows, DAYS, isDistrict: req.session.district === 1, noSchool: (await noSchoolDays(db)).join('\n'), people, recent, today: t.date, PRESETS });
+        res.render('admin_schedules', { flash: takeFlash(req), calendar, KIND_NAMES, rows, DAYS, isDistrict: req.session.district === 1, bellRows, noSchool: (await noSchoolDays(db)).join('\n'), people, recent, today: t.date, PRESETS });
     }));
 
     app.post('/admin/schedules', wrap(async (req, res) => {
@@ -431,9 +460,10 @@ function mount(app, getDb, wrap) {
             }
         }
         await saveBell(db, req.session.name, site.id, bell);
+        const title = (await bellGroup(db, site.id)).title;
         const cnt = Object.keys(bell.reg).length;
-        await audit(db, req.session, null, '', 'BELL_SETTINGS', site.name + ': ' + cnt + ' period time(s) saved' + (Object.keys(bell.er).length ? ', ' + Object.keys(bell.er).length + ' early-release' : ''));
-        flash(req, 'Saved the ' + site.name + ' period times.' + (cnt ? ' Students at this school can now clock in only during their assigned periods.' : ' With no times saved, students are not held to their periods.'));
+        await audit(db, req.session, null, '', 'BELL_SETTINGS', title + ': ' + cnt + ' period time(s) saved' + (Object.keys(bell.er).length ? ', ' + Object.keys(bell.er).length + ' early-release' : ''));
+        flash(req, 'Saved the ' + title + ' period times.' + (cnt ? ' Students there can now clock in only during their assigned periods.' : ' With no times saved, students are not held to their periods.'));
         res.redirect('/admin/schedules');
     }));
 
@@ -450,7 +480,8 @@ function mount(app, getDb, wrap) {
         for (const id of ids) {
             const emp = await db.get('SELECT id, name, is_admin, is_district, periods FROM employees WHERE id = ?', [id]);
             if (!emp || emp.is_admin || emp.is_district || !(await scope.canManage(db, req.session, id))) continue;
-            const ok = await db.get('SELECT 1 AS x FROM memberships WHERE employee_id = ? AND site_id = ?', [id, site.id]);
+            const grp = await bellGroup(db, site.id);
+            const ok = await db.get('SELECT 1 AS x FROM memberships WHERE employee_id = ? AND site_id IN (' + grp.siteIds.map(() => '?').join(',') + ')', [id, ...grp.siteIds]);
             if (!ok) continue;
             const picked = [].concat(b['p_' + id] || []).map(x => String(x)).filter(k => shown.includes(k));
             const keep = parsePeriods(emp.periods).filter(k => !shown.includes(k));
@@ -555,4 +586,4 @@ function mount(app, getDb, wrap) {
 }
 
 module.exports = mount;
-Object.assign(module.exports, { SLOTS, compressPeriods, periodOptionsFor, parsePeriods, periodWindows, personalWindows, getBell, saveBell, monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
+Object.assign(module.exports, { bellGroup, SLOTS, compressPeriods, periodOptionsFor, parsePeriods, periodWindows, personalWindows, getBell, saveBell, monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
