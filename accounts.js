@@ -171,9 +171,9 @@ module.exports = function (app, getDb, wrap) {
         let periods = req.body.periods !== undefined ? prof.cleanPeriods(req.body.periods) : (emp.periods || '');
         if (req.body.period_pick_on === '1') {   // picked from the school's period list (nothing ticked = no time window)
             const SCH = require('./schedule');
-            const offered = (await SCH.periodOptionsFor(db, id)).map(o => o.n);
-            const picked = [].concat(req.body.period_pick || []).map(x => parseInt(x, 10)).filter(n => offered.includes(n));
-            periods = SCH.compressPeriods(SCH.parsePeriods(emp.periods).filter(n => !offered.includes(n)).concat(picked));
+            const offered = (await SCH.periodOptionsFor(db, id)).map(o => o.k);
+            const picked = [].concat(req.body.period_pick || []).map(x => String(x)).filter(k => offered.includes(k));
+            periods = SCH.compressPeriods(SCH.parsePeriods(emp.periods).filter(k => !offered.includes(k)).concat(picked));
         }
 
         let newRole = oldRole;

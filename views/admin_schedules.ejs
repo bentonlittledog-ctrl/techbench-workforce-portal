@@ -50,17 +50,17 @@
     <form class="panel" action="/admin/schedules/bell" method="POST">
         <h3><%= r.site.name %> period times</h3>
         <input type="hidden" name="site_id" value="<%= r.site.id %>">
-        <p class="hint">What time each class period starts and ends. A student's <strong>Assigned periods</strong> (set on their account) become their own clock-in window: they can clock in from the start of their first period up to the end of their last one, and never outside it. Clocking out is allowed at any time. Periods 0 and 1 back to back make one window (for example 7:30 AM to 9:05 AM). Leave a period blank if the school does not have it. Until times are saved here, students at this school are not held to their periods.</p>
+        <p class="hint">What time each class period starts and ends. Each person is assigned to the parts of the day they work (see the grid below, or their account page). They can clock in from the start of their first one up to the end of their last one, and never outside it. Clocking out is allowed at any time. Slots next to each other in the day (for example Before School and 1st Period) make one window. Leave a slot blank if the school does not have it. Until times are saved here, students at this school are not held to their periods.</p>
         <div class="table-wrap"><table>
-            <thead><tr><th>Period</th><th>Starts</th><th>Ends</th><th>Early release starts</th><th>Early release ends</th></tr></thead>
+            <thead><tr><th>Part of the day</th><th>Starts</th><th>Ends</th><th>Early release starts</th><th>Early release ends</th></tr></thead>
             <tbody>
-            <% for (let n = 0; n <= 9; n++) { const w = r.bell.reg[n] || ['','']; const e = r.bell.er[n] || ['','']; %>
-                <tr><td>Period <%= n %></td>
-                <td><input type="time" name="s_<%= n %>" value="<%= w[0] %>" aria-label="Period <%= n %> start"></td>
-                <td><input type="time" name="e_<%= n %>" value="<%= w[1] %>" aria-label="Period <%= n %> end"></td>
-                <td><input type="time" name="es_<%= n %>" value="<%= e[0] %>" aria-label="Period <%= n %> early release start"></td>
-                <td><input type="time" name="ee_<%= n %>" value="<%= e[1] %>" aria-label="Period <%= n %> early release end"></td></tr>
-            <% } %>
+            <% r.slots.forEach(sl => { const w = r.bell.reg[sl.k] || ['','']; const e = r.bell.er[sl.k] || ['','']; %>
+                <tr><td><%= sl.label %></td>
+                <td><input type="time" name="s_<%= sl.k %>" value="<%= w[0] %>" aria-label="<%= sl.label %> start"></td>
+                <td><input type="time" name="e_<%= sl.k %>" value="<%= w[1] %>" aria-label="<%= sl.label %> end"></td>
+                <td><input type="time" name="es_<%= sl.k %>" value="<%= e[0] %>" aria-label="<%= sl.label %> early release start"></td>
+                <td><input type="time" name="ee_<%= sl.k %>" value="<%= e[1] %>" aria-label="<%= sl.label %> early release end"></td></tr>
+            <% }) %>
             </tbody>
         </table></div>
         <p class="hint">Early-release columns are used on the early-release days marked on the district calendar. Leave them blank to use the normal times on those days. A manager can still let one student clock in at any time for the day (see the list further down).</p>
@@ -76,11 +76,11 @@
         <% } else { %>
             <p class="hint">Tick the period each student works. They can clock in from the start of their first ticked period to the end of their last one, and clock out any time. A student with nothing ticked is not held to a time window.</p>
             <div class="table-wrap"><table>
-                <thead><tr><th>Student</th><% r.cols.forEach(c => { %><th style="text-align:center">Period <%= c.n %><br><span class="hint" style="font-weight:400"><%= c.start %> - <%= c.end %></span></th><% }) %></tr></thead>
+                <thead><tr><th>Student</th><% r.cols.forEach(c => { %><th style="text-align:center"><%= c.label %><br><span class="hint" style="font-weight:400"><%= c.start %> - <%= c.end %></span></th><% }) %></tr></thead>
                 <tbody>
                 <% r.students.forEach(st => { %>
                     <tr><td><%= st.name %><input type="hidden" name="ids" value="<%= st.id %>"></td>
-                    <% r.cols.forEach(c => { %><td style="text-align:center"><input type="checkbox" name="p_<%= st.id %>" value="<%= c.n %>" <%= st.set.includes(c.n) ? 'checked' : '' %> aria-label="<%= st.name %> works period <%= c.n %>"></td><% }) %>
+                    <% r.cols.forEach(c => { %><td style="text-align:center"><input type="checkbox" name="p_<%= st.id %>" value="<%= c.k %>" <%= st.set.includes(c.k) ? 'checked' : '' %> aria-label="<%= st.name %> works <%= c.label %>"></td><% }) %>
                     </tr>
                 <% }) %>
                 </tbody>

@@ -25,18 +25,18 @@
             <label for="student_id">Student ID</label>
             <input type="text" id="student_id" name="student_id" value="<%= emp.studentId %>" maxlength="20" autocomplete="off" placeholder="optional">
             <% if (periodOptions.length) { %>
-                <label>Assigned periods (clock-in times)</label>
+                <label>Assigned shifts (clock-in times)</label>
                 <input type="hidden" name="period_pick_on" value="1">
                 <div id="periodPick" style="display:flex;flex-direction:column;gap:6px;margin:6px 0">
                 <% periodOptions.forEach(o => { %>
-                    <label style="display:flex;align-items:center;gap:8px;margin:0;font-weight:400"><input type="checkbox" name="period_pick" value="<%= o.n %>" data-start="<%= o.start12 %>" data-end="<%= o.end12 %>" data-n="<%= o.n %>" <%= pickedPeriods.includes(o.n) ? 'checked' : '' %>> Period <%= o.n %> <span class="hint" style="margin:0"><%= o.start12 %> to <%= o.end12 %></span></label>
+                    <label style="display:flex;align-items:center;gap:8px;margin:0;font-weight:400"><input type="checkbox" name="period_pick" value="<%= o.k %>" data-start="<%= o.start12 %>" data-end="<%= o.end12 %>" <%= pickedPeriods.includes(o.k) ? 'checked' : '' %>> <%= o.label %> <span class="hint" style="margin:0"><%= o.start12 %> to <%= o.end12 %></span></label>
                 <% }) %>
                 </div>
                 <p class="hint" id="periodWin" style="margin-top:6px;"></p>
                 <script>
                 (function(){ var boxes=[].slice.call(document.querySelectorAll('#periodPick input')), out=document.getElementById('periodWin');
                   function u(){ var on=boxes.filter(function(b){return b.checked;}); if(!on.length){ out.textContent='Nothing ticked: this person is not held to a clock-in time window.'; return; }
-                    var runs=[], cur=[on[0]]; for(var i=1;i<on.length;i++){ if(+on[i].dataset.n===+on[i-1].dataset.n+1) cur.push(on[i]); else { runs.push(cur); cur=[on[i]]; } } runs.push(cur);
+                    var runs=[], cur=[on[0]]; for(var i=1;i<on.length;i++){ if(boxes.indexOf(on[i])===boxes.indexOf(on[i-1])+1) cur.push(on[i]); else { runs.push(cur); cur=[on[i]]; } } runs.push(cur);
                     out.textContent='Can clock in: '+runs.map(function(r){ return r[0].dataset.start+' to '+r[r.length-1].dataset.end; }).join(' and ')+'. Clocking out is allowed any time.'; }
                   boxes.forEach(function(b){ b.addEventListener('change',u); }); u(); })();
                 </script>

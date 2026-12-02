@@ -90,21 +90,41 @@ const windowText = w => w ? fmt12(w[0]) + ' to ' + fmt12(w[1]) : null;
 // A student's "Assigned periods" (set on the account) then become that student's own window: clock-in is allowed from the start of
 // the first assigned period up to the end of the last one, and never outside it. Back-to-back periods (0 and 1) form one window;
 // separate periods (2, 4, 6) form separate windows. Until a school has period times saved, nothing changes for that school.
-const PERIOD_MAX = 9;
+// The school day, in order. Lunch sits between 4th and 5th period. Keys are what is stored on an account ("0", "1", ... "L", ... "8").
+const SLOTS = [
+    { k: '0', label: 'Before School (Period 0)', short: 'Before School' },
+    { k: '1', label: '1st Period', short: '1st Period' },
+    { k: '2', label: '2nd Period', short: '2nd Period' },
+    { k: '3', label: '3rd Period', short: '3rd Period' },
+    { k: '4', label: '4th Period', short: '4th Period' },
+    { k: 'L', label: 'Lunch', short: 'Lunch' },
+    { k: '5', label: '5th Period', short: '5th Period' },
+    { k: '6', label: '6th Period', short: '6th Period' },
+    { k: '7', label: '7th Period', short: '7th Period' },
+    { k: '8', label: 'After School (8th Period)', short: 'After School' }
+];
+const ORDER = Object.fromEntries(SLOTS.map((x, i) => [x.k, i]));
+const SLOT = Object.fromEntries(SLOTS.map(x => [x.k, x]));
+const sortKeys = keys => [...new Set(keys)].sort((a, b) => ORDER[a] - ORDER[b]);
+// Reads what is on an account ("0-1", "2, 4, lunch", "Before School, 1st") into slot keys in school-day order.
 function parsePeriods(text) {
-    const out = new Set(), s = String(text == null ? '' : text);
-    const re = /(\d{1,2})\s*(?:-|–|—|to|through|thru)\s*(\d{1,2})|(\d{1,2})/gi;
+    const s = String(text == null ? '' : text).toLowerCase();
+    const out = new Set();
+    const tok = x => { x = String(x || '').trim(); if (x === 'l' || x === 'lunch') return 'L'; const n = parseInt(x, 10); return ORDER[String(n)] !== undefined ? String(n) : null; };
+    // words first: "before school" is 0, "after school" is 8
+    let rest = s.replace(/before\s*school/g, ' 0 ').replace(/after\s*school/g, ' 8 ');
+    const re = /(\d{1,2}|\blunch\b|\bl\b)\s*(?:-|–|—|\bto\b|through|thru)\s*(\d{1,2}|\blunch\b|\bl\b)|(\d{1,2}|\blunch\b|\bl\b)/g;
     let m;
-    while ((m = re.exec(s))) {
-        if (m[3] !== undefined) { const n = parseInt(m[3], 10); if (n >= 0 && n <= PERIOD_MAX) out.add(n); }
-        else { let a = parseInt(m[1], 10), b = parseInt(m[2], 10); if (a > b) [a, b] = [b, a]; for (let n = a; n <= b && n <= PERIOD_MAX; n++) if (n >= 0) out.add(n); }
+    while ((m = re.exec(rest))) {
+        if (m[3] !== undefined) { const k = tok(m[3]); if (k) out.add(k); }
+        else { const a = tok(m[1]), b = tok(m[2]); if (!a || !b) continue; let i = ORDER[a], j = ORDER[b]; if (i > j) [i, j] = [j, i]; for (let x = i; x <= j; x++) out.add(SLOTS[x].k); }
     }
-    return [...out].sort((a, b) => a - b);
+    return sortKeys([...out]);
 }
 function cleanBell(b) {
     const out = { reg: {}, er: {} };
     for (const k of ['reg', 'er']) {
-        for (let n = 0; n <= PERIOD_MAX; n++) { const w = b && b[k] && b[k][n]; if (w && validTime(w[0]) && validTime(w[1]) && toMin(w[0]) < toMin(w[1])) out[k][n] = [w[0], w[1]]; }
+        for (const sl of SLOTS) { const w = b && b[k] && b[k][sl.k]; if (w && validTime(w[0]) && validTime(w[1]) && toMin(w[0]) < toMin(w[1])) out[k][sl.k] = [w[0], w[1]]; }
     }
     return out;
 }
@@ -115,14 +135,16 @@ async function getBell(db, siteId) {
     try { return cleanBell(JSON.parse(raw)); } catch (e) { return { reg: {}, er: {} }; }
 }
 async function saveBell(db, who, siteId, bell) { await ensure(db); await setVal(db, 'bell_' + siteId, JSON.stringify(cleanBell(bell)), who); }
-const periodLabel = (a, b) => a === b ? 'Period ' + a : 'Periods ' + a + '-' + b;
-// Windows for a list of period numbers against one bell table: [{ start, end, label }]
+const periodLabel = (a, b) => a === b ? SLOT[a].short : SLOT[a].short + ' to ' + SLOT[b].short;
+// Windows for a list of slot keys against one bell table: [{ start, end, label }]. Slots next to each other in the school day make one window.
 function periodWindows(periods, table) {
-    const have = periods.filter(n => table[n]), out = [];
+    const have = sortKeys(periods).filter(k => table[k]);
+    const defined = SLOTS.map(x => x.k).filter(k => table[k]);   // a slot with no time saved is skipped when judging "next to each other"
+    const pos = k => defined.indexOf(k), out = [];
     let i = 0;
     while (i < have.length) {
         let j = i;
-        while (j + 1 < have.length && have[j + 1] === have[j] + 1) j++;
+        while (j + 1 < have.length && pos(have[j + 1]) === pos(have[j]) + 1) j++;
         out.push({ start: table[have[i]][0], end: table[have[j]][1], label: periodLabel(have[i], have[j]) });
         i = j + 1;
     }
@@ -152,19 +174,19 @@ async function personalWindows(db, employeeId, info) {
     windows.sort((x, y) => toMin(x.start) - toMin(y.start));
     return { windows, site: names.join(', ') };
 }
-const compressPeriods = nums => {
-    const a = [...new Set(nums)].sort((x, y) => x - y), out = [];
-    for (let i = 0; i < a.length;) { let j = i; while (j + 1 < a.length && a[j + 1] === a[j] + 1) j++; out.push(j > i ? a[i] + '-' + a[j] : String(a[i])); i = j + 1; }
+const compressPeriods = keys => {
+    const a = sortKeys(keys), out = [];
+    for (let i = 0; i < a.length;) { let j = i; while (j + 1 < a.length && ORDER[a[j + 1]] === ORDER[a[j]] + 1) j++; out.push(j > i ? a[i] + '-' + a[j] : a[i]); i = j + 1; }
     return out.join(', ');
 };
-// The period choices shown for one account: [{ n, start, end, label, site }] from the schools it works at.
+// The period choices shown for one account: [{ k, label, start, end, site }] from the schools it works at, in school-day order.
 async function periodOptionsFor(db, employeeId) {
     const a = await getAssignment(db, employeeId);
     const m = /^site:(\d+)$/.exec(a);
     const sites = m ? await db.all('SELECT id, name FROM sites WHERE id = ?', [parseInt(m[1], 10)])
         : await db.all('SELECT DISTINCT s.id, s.name FROM memberships x JOIN sites s ON s.id = x.site_id WHERE x.employee_id = ?', [employeeId]);
     const out = [];
-    for (const st of sites) { const b = await getBell(db, st.id); for (const n of Object.keys(b.reg).map(Number).sort((x, y) => x - y)) out.push({ n, start: b.reg[n][0], end: b.reg[n][1], start12: fmt12(b.reg[n][0]), end12: fmt12(b.reg[n][1]), site: st.name }); }
+    for (const st of sites) { const b = await getBell(db, st.id); for (const sl of SLOTS) if (b.reg[sl.k]) out.push({ k: sl.k, label: sl.label, short: sl.short, start12: fmt12(b.reg[sl.k][0]), end12: fmt12(b.reg[sl.k][1]), site: st.name }); }
     return out;
 }
 // Weekend: a student whose school has period times saved has no periods to clock in during. Returns the school name(s) or null.
@@ -357,7 +379,8 @@ function mount(app, getDb, wrap) {
             const per = new Map((await db.all('SELECT id, periods FROM employees')).map(e => [e.id, e.periods || '']));
             const mem = await db.all('SELECT DISTINCT employee_id, site_id FROM memberships');
             for (const r of rows) {
-                r.cols = Object.keys(r.bell.reg).map(Number).sort((x, y) => x - y).map(n => ({ n, start: fmt12(r.bell.reg[n][0]), end: fmt12(r.bell.reg[n][1]) }));
+                r.cols = SLOTS.filter(sl => r.bell.reg[sl.k]).map(sl => ({ k: sl.k, label: sl.label, start: fmt12(r.bell.reg[sl.k][0]), end: fmt12(r.bell.reg[sl.k][1]) }));
+                r.slots = SLOTS;
                 r.students = mine.filter(a => mem.some(m => m.employee_id === a.id && m.site_id === r.site.id)).sort((x, y) => String(x.name).localeCompare(String(y.name)))
                     .map(a => ({ id: a.id, name: a.name, set: parsePeriods(per.get(a.id)) }));
             }
@@ -400,11 +423,11 @@ function mount(app, getDb, wrap) {
         if (!site) { flash(req, 'That site was not found.', true); return res.redirect('/admin/schedules'); }
         const bell = { reg: {}, er: {} };
         for (const [k, pa, pz] of [['reg', 's_', 'e_'], ['er', 'es_', 'ee_']]) {
-            for (let n = 0; n <= PERIOD_MAX; n++) {
-                const a = String(b[pa + n] || '').trim(), z = String(b[pz + n] || '').trim();
+            for (const sl of SLOTS) {
+                const a = String(b[pa + sl.k] || '').trim(), z = String(b[pz + sl.k] || '').trim();
                 if (!a && !z) continue;
-                if (!validTime(a) || !validTime(z) || toMin(a) >= toMin(z)) { flash(req, 'Period ' + n + (k === 'er' ? ' (early release)' : '') + ': enter a start time before the end time, or leave both blank.', true); return res.redirect('/admin/schedules'); }
-                bell[k][n] = [a, z];
+                if (!validTime(a) || !validTime(z) || toMin(a) >= toMin(z)) { flash(req, sl.short + (k === 'er' ? ' (early release)' : '') + ': enter a start time before the end time, or leave both blank.', true); return res.redirect('/admin/schedules'); }
+                bell[k][sl.k] = [a, z];
             }
         }
         await saveBell(db, req.session.name, site.id, bell);
@@ -421,7 +444,7 @@ function mount(app, getDb, wrap) {
         const site = await db.get('SELECT id, name FROM sites WHERE id = ?', [parseInt(b.site_id, 10)]);
         if (!site) { flash(req, 'That site was not found.', true); return res.redirect('/admin/schedules'); }
         await require('./profile').ensure(db);
-        const bell = await getBell(db, site.id), shown = Object.keys(bell.reg).map(Number);
+        const bell = await getBell(db, site.id), shown = Object.keys(bell.reg);
         const ids = [].concat(b.ids || []).map(x => parseInt(x, 10)).filter(Boolean);
         let changed = 0;
         for (const id of ids) {
@@ -429,8 +452,8 @@ function mount(app, getDb, wrap) {
             if (!emp || emp.is_admin || emp.is_district || !(await scope.canManage(db, req.session, id))) continue;
             const ok = await db.get('SELECT 1 AS x FROM memberships WHERE employee_id = ? AND site_id = ?', [id, site.id]);
             if (!ok) continue;
-            const picked = [].concat(b['p_' + id] || []).map(x => parseInt(x, 10)).filter(n => shown.includes(n));
-            const keep = parsePeriods(emp.periods).filter(n => !shown.includes(n));
+            const picked = [].concat(b['p_' + id] || []).map(x => String(x)).filter(k => shown.includes(k));
+            const keep = parsePeriods(emp.periods).filter(k => !shown.includes(k));
             const next = compressPeriods(keep.concat(picked));
             if (next === (emp.periods || '')) continue;
             await db.run('UPDATE employees SET periods = ? WHERE id = ?', [next, id]);
@@ -532,4 +555,4 @@ function mount(app, getDb, wrap) {
 }
 
 module.exports = mount;
-Object.assign(module.exports, { compressPeriods, periodOptionsFor, parsePeriods, periodWindows, personalWindows, getBell, saveBell, monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
+Object.assign(module.exports, { SLOTS, compressPeriods, periodOptionsFor, parsePeriods, periodWindows, personalWindows, getBell, saveBell, monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
