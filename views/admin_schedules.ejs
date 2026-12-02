@@ -47,6 +47,25 @@
         <p class="hint">Used on the early-release days marked on the district calendar below. Leave blank to use the normal times.</p>
         <button type="submit">Save <%= r.site.name %></button>
     </form>
+    <form class="panel" action="/admin/schedules/bell" method="POST">
+        <h3><%= r.site.name %> period times</h3>
+        <input type="hidden" name="site_id" value="<%= r.site.id %>">
+        <p class="hint">What time each class period starts and ends. A student's <strong>Assigned periods</strong> (set on their account) become their own clock-in window: they can clock in from the start of their first period up to the end of their last one, and never outside it. Clocking out is allowed at any time. Periods 0 and 1 back to back make one window (for example 7:30 AM to 9:05 AM). Leave a period blank if the school does not have it. Until times are saved here, students at this school are not held to their periods.</p>
+        <div class="table-wrap"><table>
+            <thead><tr><th>Period</th><th>Starts</th><th>Ends</th><th>Early release starts</th><th>Early release ends</th></tr></thead>
+            <tbody>
+            <% for (let n = 0; n <= 9; n++) { const w = r.bell.reg[n] || ['','']; const e = r.bell.er[n] || ['','']; %>
+                <tr><td>Period <%= n %></td>
+                <td><input type="time" name="s_<%= n %>" value="<%= w[0] %>" aria-label="Period <%= n %> start"></td>
+                <td><input type="time" name="e_<%= n %>" value="<%= w[1] %>" aria-label="Period <%= n %> end"></td>
+                <td><input type="time" name="es_<%= n %>" value="<%= e[0] %>" aria-label="Period <%= n %> early release start"></td>
+                <td><input type="time" name="ee_<%= n %>" value="<%= e[1] %>" aria-label="Period <%= n %> early release end"></td></tr>
+            <% } %>
+            </tbody>
+        </table></div>
+        <p class="hint">Early-release columns are used on the early-release days marked on the district calendar. Leave them blank to use the normal times on those days. A manager can still let one student clock in at any time for the day (see the list further down).</p>
+        <button type="submit">Save <%= r.site.name %> period times</button>
+    </form>
     <% }) %>
 
     <div class="panel">

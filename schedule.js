@@ -85,6 +85,89 @@ function dayInfo(date, dow, cal, year, extraNoSchool) {
 const windowFor = (cfg, dow, info) => (info.early && cfg.er) ? cfg.er : (cfg.days[dow] || null);
 const windowText = w => w ? fmt12(w[0]) + ' to ' + fmt12(w[1]) : null;
 
+// ---------- Period bell times and each student's own clock-in window ----------
+// A district administrator enters the start and end of each class period for a school (regular days and, optionally, early-release days).
+// A student's "Assigned periods" (set on the account) then become that student's own window: clock-in is allowed from the start of
+// the first assigned period up to the end of the last one, and never outside it. Back-to-back periods (0 and 1) form one window;
+// separate periods (2, 4, 6) form separate windows. Until a school has period times saved, nothing changes for that school.
+const PERIOD_MAX = 9;
+function parsePeriods(text) {
+    const out = new Set(), s = String(text == null ? '' : text);
+    const re = /(\d{1,2})\s*(?:-|–|—|to|through|thru)\s*(\d{1,2})|(\d{1,2})/gi;
+    let m;
+    while ((m = re.exec(s))) {
+        if (m[3] !== undefined) { const n = parseInt(m[3], 10); if (n >= 0 && n <= PERIOD_MAX) out.add(n); }
+        else { let a = parseInt(m[1], 10), b = parseInt(m[2], 10); if (a > b) [a, b] = [b, a]; for (let n = a; n <= b && n <= PERIOD_MAX; n++) if (n >= 0) out.add(n); }
+    }
+    return [...out].sort((a, b) => a - b);
+}
+function cleanBell(b) {
+    const out = { reg: {}, er: {} };
+    for (const k of ['reg', 'er']) {
+        for (let n = 0; n <= PERIOD_MAX; n++) { const w = b && b[k] && b[k][n]; if (w && validTime(w[0]) && validTime(w[1]) && toMin(w[0]) < toMin(w[1])) out[k][n] = [w[0], w[1]]; }
+    }
+    return out;
+}
+async function getBell(db, siteId) {
+    await ensure(db);
+    const raw = await getVal(db, 'bell_' + siteId);
+    if (!raw) return { reg: {}, er: {} };
+    try { return cleanBell(JSON.parse(raw)); } catch (e) { return { reg: {}, er: {} }; }
+}
+async function saveBell(db, who, siteId, bell) { await ensure(db); await setVal(db, 'bell_' + siteId, JSON.stringify(cleanBell(bell)), who); }
+const periodLabel = (a, b) => a === b ? 'Period ' + a : 'Periods ' + a + '-' + b;
+// Windows for a list of period numbers against one bell table: [{ start, end, label }]
+function periodWindows(periods, table) {
+    const have = periods.filter(n => table[n]), out = [];
+    let i = 0;
+    while (i < have.length) {
+        let j = i;
+        while (j + 1 < have.length && have[j + 1] === have[j] + 1) j++;
+        out.push({ start: table[have[i]][0], end: table[have[j]][1], label: periodLabel(have[i], have[j]) });
+        i = j + 1;
+    }
+    return out;
+}
+// This student's clock-in windows for a school day, or null when the rules do not apply (managers, no periods on the account,
+// no period times saved for the school yet, a day off). { windows: [{ start, end, label }], site }
+async function personalWindows(db, employeeId, info) {
+    if (!info || !info.school) return null;
+    const emp = await db.get('SELECT is_admin, is_district, periods FROM employees WHERE id = ?', [employeeId]);
+    if (!emp || emp.is_admin || emp.is_district) return null;
+    const periods = parsePeriods(emp.periods);
+    if (!periods.length) return null;
+    const a = await getAssignment(db, employeeId);
+    if (a === 'none') return null;
+    const m = /^site:(\d+)$/.exec(a);
+    const sites = m ? await db.all('SELECT id, name FROM sites WHERE id = ?', [parseInt(m[1], 10)])
+        : await db.all('SELECT DISTINCT s.id, s.name FROM memberships x JOIN sites s ON s.id = x.site_id WHERE x.employee_id = ?', [employeeId]);
+    const windows = [], names = [];
+    for (const st of sites) {
+        const bell = await getBell(db, st.id);
+        const table = (info.early && Object.keys(bell.er).length) ? bell.er : bell.reg;
+        const w = periodWindows(periods, table);
+        if (w.length) { windows.push(...w); names.push(st.name); }
+    }
+    if (!windows.length) return null;
+    windows.sort((x, y) => toMin(x.start) - toMin(y.start));
+    return { windows, site: names.join(', ') };
+}
+// Weekend: a student whose school has period times saved has no periods to clock in during. Returns the school name(s) or null.
+async function weekendBlock(db, employeeId) {
+    const emp = await db.get('SELECT is_admin, is_district, periods FROM employees WHERE id = ?', [employeeId]);
+    if (!emp || emp.is_admin || emp.is_district || !parsePeriods(emp.periods).length) return null;
+    const a = await getAssignment(db, employeeId);
+    if (a === 'none') return null;
+    const m = /^site:(\d+)$/.exec(a);
+    const sites = m ? await db.all('SELECT id, name FROM sites WHERE id = ?', [parseInt(m[1], 10)])
+        : await db.all('SELECT DISTINCT s.id, s.name FROM memberships x JOIN sites s ON s.id = x.site_id WHERE x.employee_id = ?', [employeeId]);
+    const names = [];
+    for (const st of sites) { const b = await getBell(db, st.id); if (Object.keys(b.reg).length) names.push(st.name); }
+    return names.length ? names.join(', ') : null;
+}
+const personalText = pw => pw.windows.map(w => w.label + ' (' + fmt12(w.start) + ' to ' + fmt12(w.end) + ')').join(' and ');
+const personalSpan = pw => pw.windows.map(w => fmt12(w.start) + ' to ' + fmt12(w.end)).join(', ');
+
 // ---------- Which schedule an account follows ----------
 // '' = its own school's schedule (default), 'none' = never restricted, 'site:<id>' = another school's schedule.
 async function getAssignment(db, id) { await ensure(db); return (await getVal(db, 'sched_emp_' + id)) || ''; }
@@ -107,13 +190,20 @@ async function check(db, employeeId, now = new Date()) {
     await ensure(db);
     const emp = await db.get('SELECT is_admin, is_district FROM employees WHERE id = ?', [employeeId]);
     if (!emp) return { ok: true };
-    const configs = await configsFor(db, employeeId);
-    if (!configs.length) return { ok: true };
     const t = localParts(now);
     const info = dayInfo(t.date, t.dow, await calendarMap(db), await schoolYear(db), await noSchoolDays(db));
     if (!info.school && info.kind !== 'WEEKEND' && info.kind !== 'SUMMER') return { ok: true, reason: 'no school' };
     if (info.kind === 'SUMMER') return { ok: true, reason: 'summer' };
     if ((await getVal(db, 'sched_allow_' + employeeId)) === t.date) return { ok: true, reason: 'allowed today' };
+    // A student with assigned periods can only clock in during those periods (from the start of the first to the end of the last).
+    const pw = await personalWindows(db, employeeId, info);
+    if (pw) {
+        if (pw.windows.some(w => t.min >= toMin(w.start) && t.min <= toMin(w.end))) return { ok: true };
+        return { ok: false, mode: 'block', personal: true, site: pw.site, text: personalText(pw), day: DAYS[t.dow] };
+    }
+    if (info.kind === 'WEEKEND') { const wb = await weekendBlock(db, employeeId); if (wb) return { ok: false, mode: 'block', personal: true, site: wb, text: 'weekdays during your assigned periods', day: DAYS[t.dow] }; }
+    const configs = await configsFor(db, employeeId);
+    if (!configs.length) return { ok: true };
     for (const { cfg } of configs) { const w = windowFor(cfg, t.dow, info); if (w && t.min >= toMin(w[0]) - cfg.grace && t.min <= toMin(w[1]) + cfg.grace) return { ok: true }; }
     const first = configs[0];
     return { ok: false, mode: first.cfg.mode, site: first.site.name, text: windowText(windowFor(first.cfg, t.dow, info)) || 'no clock-ins today', day: DAYS[t.dow] };
@@ -132,7 +222,9 @@ async function upcoming(db, employeeId, days = 14, now = new Date()) {
         else {
             label = info.early ? 'Early release day' : 'Regular day';
             if (info.note && !/^(Early release)/i.test(info.note)) label += ' · ' + info.note;
-            if (configs.length) { const ws = configs.map(c => windowFor(c.cfg, dow, info)).filter(Boolean); if (ws.length) window = windowText([ws.map(w => w[0]).sort()[0], ws.map(w => w[1]).sort().slice(-1)[0]]); else label += ' · no clock-ins'; }
+            const pw = await personalWindows(db, employeeId, info);
+            if (pw) { window = personalSpan(pw); label += ' · ' + pw.windows.map(w => w.label).join(', '); }
+            else if (configs.length) { const ws = configs.map(c => windowFor(c.cfg, dow, info)).filter(Boolean); if (ws.length) window = windowText([ws.map(w => w[0]).sort()[0], ws.map(w => w[1]).sort().slice(-1)[0]]); else label += ' · no clock-ins'; }
         }
         out.push({ date, day: DAYS[dow], today: i === 0, school: info.school, early: !!info.early, label, window });
     }
@@ -219,6 +311,10 @@ async function gate(db, session, now = new Date()) {
     const r = await check(db, session.userID, now);
     if (r.ok) return { allow: true };
     const when = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }).format(now);
+    if (r.personal) {
+        await audit(db, null, session.userID, session.name, 'PUNCH_BLOCKED', 'Clock-in refused at ' + when + ' on ' + r.day + ' (assigned ' + r.text + ').');
+        return { allow: false, message: 'You can only clock in ' + (r.text.startsWith('weekdays') ? '' : 'during your scheduled periods: ') + r.text + '. You can clock out at any time. If you need to work at another time, ask a manager to allow it.' };
+    }
     if (r.mode === 'block') {
         await audit(db, null, session.userID, session.name, 'PUNCH_BLOCKED', 'Clock-in refused at ' + when + ' on ' + r.day + ' (' + r.site + ' allows ' + r.text + ').');
         return { allow: false, message: 'You can not clock in right now. ' + r.site + ' clock-ins are allowed ' + r.text + ' on ' + r.day + 's. If you are working outside those hours, ask a manager to allow it.' };
@@ -239,7 +335,7 @@ function mount(app, getDb, wrap) {
         const db = getDb(); await ensure(db);
         const sites = await db.all('SELECT id, name FROM sites ORDER BY name');
         const rows = [];
-        for (const s of sites) rows.push({ site: s, cfg: await getSiteConfig(db, s) });
+        for (const s of sites) rows.push({ site: s, cfg: await getSiteConfig(db, s), bell: await getBell(db, s.id) });
         const t = localParts();
         const people = (await scope.manageableAccounts(db, req.session)).filter(a => !a.is_admin && !a.is_district);
         for (const p of people) p.allowed = (await getVal(db, 'sched_allow_' + p.id)) === t.date;
@@ -267,6 +363,28 @@ function mount(app, getDb, wrap) {
         await saveSiteConfig(db, req.session.name, site.id, cfg);
         await audit(db, req.session, null, '', 'SCHEDULE_SETTINGS', site.name + ': ' + cfg.mode + ', ' + cfg.grace + ' minute grace, ' + Object.keys(cfg.days).length + ' day(s) set' + (cfg.er ? ', early release ' + cfg.er.join('-') : ''));
         flash(req, 'Saved the ' + site.name + ' schedule.');
+        res.redirect('/admin/schedules');
+    }));
+
+    // Period times for one school (district only): what time each class period starts and ends.
+    app.post('/admin/schedules/bell', wrap(async (req, res) => {
+        if (!needDistrict(req, res)) return;
+        const db = getDb(), b = req.body || {};
+        const site = await db.get('SELECT id, name FROM sites WHERE id = ?', [parseInt(b.site_id, 10)]);
+        if (!site) { flash(req, 'That site was not found.', true); return res.redirect('/admin/schedules'); }
+        const bell = { reg: {}, er: {} };
+        for (const [k, pa, pz] of [['reg', 's_', 'e_'], ['er', 'es_', 'ee_']]) {
+            for (let n = 0; n <= PERIOD_MAX; n++) {
+                const a = String(b[pa + n] || '').trim(), z = String(b[pz + n] || '').trim();
+                if (!a && !z) continue;
+                if (!validTime(a) || !validTime(z) || toMin(a) >= toMin(z)) { flash(req, 'Period ' + n + (k === 'er' ? ' (early release)' : '') + ': enter a start time before the end time, or leave both blank.', true); return res.redirect('/admin/schedules'); }
+                bell[k][n] = [a, z];
+            }
+        }
+        await saveBell(db, req.session.name, site.id, bell);
+        const cnt = Object.keys(bell.reg).length;
+        await audit(db, req.session, null, '', 'BELL_SETTINGS', site.name + ': ' + cnt + ' period time(s) saved' + (Object.keys(bell.er).length ? ', ' + Object.keys(bell.er).length + ' early-release' : ''));
+        flash(req, 'Saved the ' + site.name + ' period times.' + (cnt ? ' Students at this school can now clock in only during their assigned periods.' : ' With no times saved, students are not held to their periods.'));
         res.redirect('/admin/schedules');
     }));
 
@@ -332,7 +450,9 @@ function mount(app, getDb, wrap) {
             for (const p of people) {
                 const cfgs = await configsFor(db, p.id);
                 const ws = info.school ? cfgs.map(c => windowFor(c.cfg, dow, info)).filter(Boolean) : [];
-                const sn = cfgs.map(c => c.site.name).join(', ');
+                const pw = await personalWindows(db, p.id, info);
+                const sn = pw ? pw.site : cfgs.map(c => c.site.name).join(', ');
+                if (pw) { roster.rows.push({ name: p.name, site: sn, window: personalSpan(pw) + ' (' + pw.windows.map(w => w.label).join(', ') + ')' }); continue; }
                 roster.rows.push({ name: p.name, site: sn, window: ws.length ? windowText([ws.map(w => w[0]).sort()[0], ws.map(w => w[1]).sort().slice(-1)[0]]) : (info.school ? (cfgs.length ? 'Not scheduled' : 'No schedule set') : 'Off') });
             }
         }
@@ -359,4 +479,4 @@ function mount(app, getDb, wrap) {
 }
 
 module.exports = mount;
-Object.assign(module.exports, { monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
+Object.assign(module.exports, { parsePeriods, periodWindows, personalWindows, getBell, saveBell, monthView, calendarPeople, ensureCalendar, calendarMap, dayInfo, upcoming, getAssignment, setAssignment, configsFor, KIND_NAMES, ensure, check, gate, getSiteConfig, saveSiteConfig, saveNoSchool, noSchoolDays, localParts, presetFor, PRESETS, DAYS });
