@@ -54,6 +54,9 @@ app.use(wrap(async (req, res, next) => {
 // 2.23 Starter / temporary passwords must be changed before anything else
 app.use(require('./security').forceChange(() => db));
 
+// 2.235 Everyone saves a signature (drawn or typed) before using the portal
+app.use(require('./signatures').force(() => db));
+
 // 2.24 Administrator on/off switches (blocks pages an account has been restricted from)
 app.use(require('./perms').middleware(() => db));
 
@@ -220,11 +223,11 @@ app.get('/dashboard', wrap(async (req, res) => {
         // 6.1 Master admin view - every log in the system
         const scope = visibleSql(req.session, 'employees');
         const rawLogs = await db.all(`
-            SELECT logs.id, logs.action, datetime(logs.timestamp, 'localtime') AS timestamp,
-                   employees.name, employees.hourly_rate
+            SELECT logs.id, logs.action, logs.timestamp AS utc, datetime(logs.timestamp, 'localtime') AS timestamp,
+                   employees.id AS eid, employees.name, employees.hourly_rate
             FROM logs
             JOIN employees ON logs.employee_id = employees.id
-            WHERE ${scope.sql}
+            WHERE ${scope.sql} AND COALESCE(logs.archived, 0) = 0
             ORDER BY employees.name ASC, logs.timestamp ASC, logs.id ASC
         `, scope.params);
 
@@ -249,6 +252,7 @@ app.get('/dashboard', wrap(async (req, res) => {
                 totalCompanyPayout += shiftAmount;
 
                 pairedShifts.push({
+                    flagKey: { empId: rawLogs[i].eid, inId: rawLogs[i].id, outId: rawLogs[i + 1].id, inUtc: rawLogs[i].utc, outUtc: rawLogs[i + 1].utc, inLocal: rawLogs[i].timestamp, outLocal: rawLogs[i + 1].timestamp },
                     name: rawLogs[i].name,
                     rate: rawLogs[i].hourly_rate,
                     date: inTime.toLocaleDateString(),
@@ -296,8 +300,12 @@ app.get('/dashboard', wrap(async (req, res) => {
             }
         }
 
+        const flagMap = await require('./flags').flagsFor(db, pairedShifts.map(x => x.flagKey)).catch(() => new Map());
+        pairedShifts.forEach(x => { x.flag = flagMap.get(x.flagKey.outId) || null; });
+        let periodMsg = req.session.periodMsg || null; delete req.session.periodMsg;
+        const periodLast = req.session.district === 1 ? await require('./period').panelInfo(db).catch(() => null) : null;
         return res.render('admin_dashboard', {
-            clock,
+            clock, periodMsg, periodLast,
             name: req.session.name,
             shifts: pairedShifts,
             totalHours: totalBillableHours.toFixed(2),
@@ -511,8 +519,9 @@ require('./benchskills')(app, () => db, wrap);
 require('./benchpickup')(app, () => db, wrap);
 require('./ticketimport')(app, () => db, wrap, express);
 require('./profile')(app, () => db, wrap);
-require('./certs')(app, () => db, wrap);
 require('./autoclock')(app, () => db, wrap);
+require('./period').mount(app, () => db, wrap);
+require('./signatures').mount(app, () => db, wrap);
 require('./schedule')(app, () => db, wrap);
 require('./overtime')(app, () => db, wrap);
 require('./security').mount(app, () => db, wrap);

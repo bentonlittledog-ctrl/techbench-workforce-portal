@@ -159,6 +159,14 @@
                 <% if (permRows.some(x => x.editable)) { %><button type="submit" style="margin-top:14px">Save permissions</button><% } %>
             </form>
 
+            <% if (isDistrict) { %>
+            <form class="panel" action="/admin/accounts/signature-reset" method="POST" onsubmit="return confirm('Clear this person\'s saved signature? They will be asked to sign again.');">
+                <h3>Signature</h3>
+                <p class="hint">Clears <%= emp.name %>'s saved signature so they must draw or type a new one the next time they use the portal.</p>
+                <input type="hidden" name="id" value="<%= emp.id %>">
+                <button type="submit" class="btn-ghost">Clear saved signature</button>
+            </form>
+            <% } %>
             <div class="panel">
                 <h3>Other actions</h3>
                 <p class="hint">Forgot their password? <a href="/admin/users/reset">Reset it here</a>. To delete an account, use <a href="/dashboard">Remove an account</a> on the dashboard.</p>

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Your signature - Timecard Portal</title>
+    <%- headTags %>
+    <style>
+        <% [['Dancing Script','dancing-script'],['Great Vibes','great-vibes'],['Caveat','caveat'],['Homemade Apple','homemade-apple'],['Sacramento','sacramento'],['Pacifico','pacifico'],['Satisfy','satisfy'],['Allura','allura'],['Alex Brush','alex-brush'],['Mr Dafoe','mr-dafoe'],['Yellowtail','yellowtail'],['Kaushan Script','kaushan-script'],['Reenie Beanie','reenie-beanie'],['Parisienne','parisienne'],['Zeyada','zeyada'],['La Belle Aurore','la-belle-aurore'],['Herr Von Muellerhoff','herr-von-muellerhoff'],['Mrs Saint Delafield','mrs-saint-delafield'],['Marck Script','marck-script'],['Cedarville Cursive','cedarville-cursive'],['Over the Rainbow','over-the-rainbow']].forEach(f => { %>
+        @font-face { font-family: '<%= f[0] %>'; src: url('/fonts/<%= f[1] %>-latin-400-normal.woff2') format('woff2'); font-display: swap; }
+        <% }) %>
+        .sigwrap { max-width: 760px; }
+        .tabs { display: flex; gap: 8px; margin: 0 0 16px; }
+        .tabs button { flex: 1; padding: 12px; border: 1px solid var(--line); background: var(--surface); color: inherit; border-radius: 8px; font-size: 15px; cursor: pointer; }
+        .tabs button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; font-weight: 600; }
+        .sigbox { background: #fff; border-radius: 8px; position: relative; height: 170px; border: 1px solid var(--line); overflow: hidden; }
+        .sigbox canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+        .sigbox .x, .preview .x { position: absolute; left: 18px; bottom: 30px; font: 600 26px Arial, sans-serif; color: #111; pointer-events: none; }
+        .sigbox .line, .preview .line { position: absolute; left: 46px; right: 18px; bottom: 36px; border-bottom: 2px solid #111; pointer-events: none; }
+        .sigbox .cap { position: absolute; left: 46px; bottom: 10px; font: 12px Arial, sans-serif; color: #666; pointer-events: none; }
+        .row2 { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; margin: 14px 0; }
+        .fontgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0 14px;  max-height: 300px; overflow-y: auto; padding: 2px; }
+        .fc { border: 1px solid var(--line); background: #fff; color: #111; border-radius: 8px; padding: 8px 10px; height: 62px; display: flex; align-items: center; justify-content: center; font-size: 24px; overflow: hidden; white-space: nowrap; cursor: pointer; }
+        .fc.on { border: 2px solid var(--accent); }
+        .opt { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 14px; cursor: pointer; margin-right: 8px; background: var(--surface); color: inherit; }
+        .opt.on { border-color: var(--accent); font-weight: 600; }
+        .opt .dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+        .st button { min-width: 40px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; font-size: 15px; margin-right: 6px; background: var(--surface); color: inherit; cursor: pointer; }
+        .st button.on { border-color: var(--accent); }
+        .preview { background: #fff; border-radius: 8px; height: 120px; position: relative; border: 1px solid var(--line); overflow: hidden; }
+        .preview .t { position: absolute; left: 52px; bottom: 40px; font-size: 44px; line-height: 1; white-space: nowrap; }
+        .confirm { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+        .confirm input { width: auto; margin: 0; }
+    </style>
+</head>
+<body>
+    <%- include('partials/nav') %>
+    <h1><%= has ? 'Change your signature' : 'Set up your signature' %></h1>
+    <% if (first) { %><div class="msg bad" role="alert">Before you continue, add your signature. It is placed automatically on the Claimant Signature line of your payroll claim forms. You can change it later from your profile.</div><% } %>
+    <% if (error) { %><div class="msg bad" role="alert"><%= error %></div><% } %>
+    <div class="sigwrap">
+    <form class="panel" id="sigForm" action="/profile/signature" method="POST">
+        <input type="hidden" name="image" id="imageField">
+        <input type="hidden" name="kind" id="kindField" value="drawn">
+        <div class="tabs">
+            <button type="button" id="tabDraw" class="on">&#9998;&nbsp; Draw it</button>
+            <button type="button" id="tabType">Aa&nbsp; Type it</button>
+        </div>
+
+        <div id="drawPane">
+            <p class="hint" style="margin:0 0 8px">Sign on the line with your mouse, finger or stylus.</p>
+            <div class="sigbox"><canvas id="pad" width="1400" height="340"></canvas><span class="x">X</span><span class="line"></span><span class="cap">Sign above the line</span></div>
+            <div class="row2"><button type="button" class="btn-ghost" id="clearBtn">Clear and start over</button></div>
+        </div>
+
+        <div id="typePane" style="display:none">
+            <label for="typed">Type your name as you sign it</label>
+            <input type="text" id="typed" maxlength="40" value="<%= name %>" style="max-width:340px" autocomplete="off">
+            <div class="row2" style="margin-top:6px">
+                <div><label>Ink colour</label>
+                    <button type="button" class="opt on" data-ink="#111111"><i class="dot" style="background:#111"></i>Black</button><button type="button" class="opt" data-ink="#1d3fbf"><i class="dot" style="background:#1d3fbf"></i>Blue</button></div>
+                <div><label>Style</label>
+                    <div class="st"><button type="button" id="stB" style="font-weight:700">B</button><button type="button" id="stI" style="font-style:italic">I</button><button type="button" id="stU" style="text-decoration:underline">U</button></div></div>
+            </div>
+            <label>Font</label>
+            <div class="fontgrid" id="fontGrid"></div>
+            <label>Preview</label>
+            <div class="preview"><span class="x">X</span><span class="line"></span><span class="t" id="prev"></span></div>
+        </div>
+
+        <label class="confirm"><input type="checkbox" name="confirm" value="yes" id="confirmBox" required> I confirm this is my signature and may be used on my payroll claim forms.</label>
+        <button type="submit" class="wide">Save signature</button>
+        <% if (has) { %><p class="hint" style="margin-top:12px"><a href="/profile">Cancel</a></p><% } %>
+    </form>
+    </div>
+
+    <script>
+    (function () {
+        var FONTS = [['Dancing Script', 'cursive'], ['Great Vibes', 'cursive'], ['Caveat', 'cursive'], ['Homemade Apple', 'cursive'], ['Sacramento', 'cursive'], ['Pacifico', 'cursive'], ['Satisfy', 'cursive'], ['Allura', 'cursive'], ['Alex Brush', 'cursive'], ['Mr Dafoe', 'cursive'], ['Yellowtail', 'cursive'], ['Kaushan Script', 'cursive'], ['Reenie Beanie', 'cursive'], ['Parisienne', 'cursive'], ['Zeyada', 'cursive'], ['La Belle Aurore', 'cursive'], ['Herr Von Muellerhoff', 'cursive'], ['Mrs Saint Delafield', 'cursive'], ['Marck Script', 'cursive'], ['Cedarville Cursive', 'cursive'], ['Over the Rainbow', 'cursive'], ['Times New Roman', 'serif'], ['Courier New', 'monospace'], ['Arial', 'sans-serif']];
+        var mode = 'draw', ink = '#111111', fontIx = 1, bold = false, italic = false, under = false;
+        var $ = function (id) { return document.getElementById(id); };
+        var pad = $('pad'), ctx = pad.getContext('2d'), inked = false, drawing = false, last = null;
+        ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+
+        // ----- tabs -----
+        function setMode(m) {
+            mode = m; $('kindField').value = m === 'type' ? 'typed' : 'drawn';
+            $('tabDraw').className = m === 'draw' ? 'on' : ''; $('tabType').className = m === 'type' ? 'on' : '';
+            $('drawPane').style.display = m === 'draw' ? '' : 'none'; $('typePane').style.display = m === 'type' ? '' : 'none';
+            if (m === 'type') renderType();
+        }
+        $('tabDraw').onclick = function () { setMode('draw'); }; $('tabType').onclick = function () { setMode('type'); };
+
+        // ----- drawing -----
+        function pos(e) { var r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height]; }
+        pad.addEventListener('pointerdown', function (e) { e.preventDefault(); pad.setPointerCapture(e.pointerId); drawing = true; last = pos(e); ctx.beginPath(); ctx.arc(last[0], last[1], 3, 0, 6.3); ctx.fillStyle = '#111'; ctx.fill(); inked = true; });
+        pad.addEventListener('pointermove', function (e) { if (!drawing) return; e.preventDefault(); var p = pos(e); ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); last = p; });
+        var stop = function () { drawing = false; }; pad.addEventListener('pointerup', stop); pad.addEventListener('pointercancel', stop); pad.addEventListener('pointerleave', stop);
+        $('clearBtn').onclick = function () { ctx.clearRect(0, 0, pad.width, pad.height); inked = false; };
+
+        // ----- typing -----
+        var grid = $('fontGrid');
+        FONTS.forEach(function (f, i) { var d = document.createElement('div'); d.className = 'fc' + (i === fontIx ? ' on' : ''); d.style.fontFamily = '"' + f[0] + '", ' + f[1]; d.textContent = 'Your name'; d.onclick = function () { fontIx = i; renderType(); }; grid.appendChild(d); });
+        function css() { var f = FONTS[fontIx]; return { fam: '"' + f[0] + '", ' + f[1] }; }
+        function renderType() {
+            var txt = $('typed').value || 'Your name';
+            Array.prototype.forEach.call(grid.children, function (d, i) { d.className = 'fc' + (i === fontIx ? ' on' : ''); d.textContent = txt.length > 18 ? txt.slice(0, 18) : txt; });
+            var p = $('prev'); p.textContent = $('typed').value; p.style.fontFamily = css().fam; p.style.color = ink;
+            p.style.fontWeight = bold ? '700' : '400'; p.style.fontStyle = italic ? 'italic' : 'normal'; p.style.textDecoration = under ? 'underline' : 'none';
+            [].forEach.call(document.querySelectorAll('[data-ink]'), function (b) { b.className = 'opt' + (b.getAttribute('data-ink') === ink ? ' on' : ''); });
+            $('stB').className = bold ? 'on' : ''; $('stI').className = italic ? 'on' : ''; $('stU').className = under ? 'on' : '';
+        }
+        $('typed').addEventListener('input', renderType);
+        [].forEach.call(document.querySelectorAll('[data-ink]'), function (b) { b.onclick = function () { ink = b.getAttribute('data-ink'); renderType(); }; });
+        $('stB').onclick = function () { bold = !bold; renderType(); }; $('stI').onclick = function () { italic = !italic; renderType(); }; $('stU').onclick = function () { under = !under; renderType(); };
+
+        // ----- turn either one into a small transparent PNG -----
+        function trim(src) {
+            var w = src.width, h = src.height, d = src.getContext('2d').getImageData(0, 0, w, h).data, x0 = w, y0 = h, x1 = -1, y1 = -1;
+            for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 20) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+            if (x1 < 0) return null;
+            var pd = 10, cw = x1 - x0 + 1 + pd * 2, ch = y1 - y0 + 1 + pd * 2;
+            var k = Math.min(1, 600 / cw, 150 / ch), out = document.createElement('canvas');
+            out.width = Math.max(30, Math.round(cw * k)); out.height = Math.max(12, Math.round(ch * k));
+            out.getContext('2d').drawImage(src, x0 - pd, y0 - pd, cw, ch, 0, 0, out.width, out.height);
+            return out.toDataURL('image/png');
+        }
+        function typedCanvas() {
+            var txt = $('typed').value.trim(); if (txt.length < 2) return null;
+            var c = document.createElement('canvas'), g = c.getContext('2d'), size = 130;
+            g.font = (italic ? 'italic ' : '') + (bold ? 'bold ' : '') + size + 'px ' + css().fam;
+            var w = Math.ceil(g.measureText(txt).width) + 80; c.width = Math.min(w, 2400); c.height = 260;
+            g = c.getContext('2d'); g.font = (italic ? 'italic ' : '') + (bold ? 'bold ' : '') + size + 'px ' + css().fam; g.fillStyle = ink; g.textBaseline = 'alphabetic';
+            g.fillText(txt, 40, 170);
+            if (under) { var tw = g.measureText(txt).width; g.fillRect(40, 188, tw, 6); }
+            return c;
+        }
+        $('sigForm').addEventListener('submit', function (e) {
+            e.preventDefault();
+            var go = function () {
+                var png = mode === 'draw' ? (inked ? trim(pad) : null) : (function () { var c = typedCanvas(); return c ? trim(c) : null; })();
+                if (!png) { alert(mode === 'draw' ? 'Sign on the line first.' : 'Type your name first.'); return; }
+                $('imageField').value = png; $('sigForm').submit();
+            };
+            if (mode === 'type' && document.fonts && document.fonts.load) document.fonts.load((bold ? 'bold ' : '') + '100px ' + css().fam).then(go, go); else go();
+        });
+        renderType();
+    })();
+    </script>
+</body>
+</html>

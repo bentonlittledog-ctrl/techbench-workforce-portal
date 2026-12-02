@@ -57,7 +57,7 @@
     <div class="table-wrap">
     <table>
         <thead>
-            <tr><th>Date</th><th>Time</th><th class="num">Hours</th><th class="num">Amount</th><th></th></tr>
+            <tr><th>Date</th><th>Time</th><th class="num">Hours</th><th class="num">Amount</th><th>Policy</th><th></th></tr>
         </thead>
         <tbody>
             <% shifts.forEach(s => { %>
@@ -66,13 +66,14 @@
                     <td class="mono"><%= s.time %></td>
                     <td class="num"><%= s.hours %></td>
                     <td class="num">$<%= s.amount %></td>
+                    <td><% if (s.flag) { %><span class="badge warn" title="<%= s.flag.text %>">FLAGGED</span> <span class="hint"><%= s.flag.over %> over the <%= s.flag.limit %> limit</span><% } %></td>
                     <td class="r"><a href="/admin/shifts/edit?in=<%= s.inId %>&out=<%= s.outId %>">Edit or delete</a></td>
                 </tr>
             <% }) %>
-            <% if (!shifts.length) { %><tr><td colspan="5" class="empty">No completed shifts this month.</td></tr><% } %>
+            <% if (!shifts.length) { %><tr><td colspan="6" class="empty">No completed shifts this month.</td></tr><% } %>
         </tbody>
         <tfoot>
-            <tr><td colspan="2">Total</td><td class="num"><%= totalHours %></td><td class="num">$<%= totalPay %></td><td></td></tr>
+            <tr><td colspan="2">Total</td><td class="num"><%= totalHours %></td><td class="num">$<%= totalPay %></td><td></td><td></td></tr>
         </tfoot>
     </table>
     </div>

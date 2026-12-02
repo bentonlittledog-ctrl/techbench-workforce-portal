@@ -76,8 +76,31 @@
     </div>
     <% } %>
 
+    <% if (typeof periodMsg !== 'undefined' && periodMsg) { %><div class="msg <%= periodMsg.bad ? 'bad' : '' %>" role="status"><%= periodMsg.text %></div><% } %>
+    <% if (isDistrict) { %>
+    <details class="panel" style="margin-bottom:16px;">
+        <summary>Start a new pay period</summary>
+        <p class="hint">Resets everyone's hours and pay on this page to zero. Nothing is deleted: finished shifts up to the date you pick are archived and stay in Past timecards, Print timecard and Edit timecards. Anyone still clocked in keeps their open shift. Print or save the pay period's timecards first if you need them.</p>
+        <form action="/admin/period/close" method="POST">
+            <label for="periodThrough">Last day of the pay period that is ending</label>
+            <input type="date" id="periodThrough" name="through" required>
+            <label class="check" style="display:block;margin:10px 0;"><input type="checkbox" name="confirm" value="yes" required> I have printed or saved this period's timecards</label>
+            <button type="submit" class="wide" onclick="return confirm('Archive everyone\'s finished shifts through this date and reset hours and pay to zero?');">Close pay period</button>
+        </form>
+        <% if (typeof periodLast !== 'undefined' && periodLast) { %>
+        <form action="/admin/period/undo" method="POST" style="margin-top:14px;">
+            <p class="hint">Last close: through <%= periodLast.through %> by <%= periodLast.by %> (<%= periodLast.count %> punches).</p>
+            <button type="submit" class="btn-danger" onclick="return confirm('Reopen the last pay period?');">Undo last close</button>
+        </form>
+        <% } %>
+        <script>(function(){var d=new Date();d.setDate(d.getDate()-1);var p=function(n){return String(n).padStart(2,'0')};document.getElementById('periodThrough').value=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());})();</script>
+    </details>
+    <% } %>
+
     <details class="panel" open id="othersCards">
     <summary>Everyone else's timecards</summary>
+    <% const flaggedN = shifts.filter(x => x.flag).length; %>
+    <% if (flaggedN) { %><div class="msg bad" role="status"><strong><%= flaggedN %> flagged shift<%= flaggedN === 1 ? '' : 's' %></strong> went past the person's allocated shift time without an approved request or a manual adjustment. Look for FLAGGED in the Policy column; approve it through a request or fix it on Edit timecards and the flag clears.</div><% } %>
     <div class="row" style="margin-bottom:6px;">
         <div>
             <label for="employeeFilter">Filter by employee</label>
@@ -93,7 +116,7 @@
     <div class="table-wrap">
     <table>
         <thead>
-            <tr><th>Employee</th><% if (seePay) { %><th class="num">Rate</th><% } %><th>Date</th><th>Time</th><th class="num">Hours</th><% if (seePay) { %><th class="num">Amount</th><% } %></tr>
+            <tr><th>Employee</th><% if (seePay) { %><th class="num">Rate</th><% } %><th>Date</th><th>Time</th><th class="num">Hours</th><% if (seePay) { %><th class="num">Amount</th><% } %><th>Policy</th></tr>
         </thead>
         <tbody id="timesheetBody">
             <% shifts.forEach(shift => { %>
@@ -104,15 +127,17 @@
                     <td class="mono"><%= shift.time %></td>
                     <td class="num" data-h><%= parseFloat(shift.hours).toFixed(2) %></td>
                     <% if (seePay) { %><td class="num" data-p>$<%= parseFloat(shift.amount).toFixed(2) %></td><% } %>
+                    <td><% if (shift.flag) { %><span class="badge warn" title="<%= shift.flag.text %>">FLAGGED</span> <span class="hint"><%= shift.flag.worked %> worked, limit <%= shift.flag.limit %></span><% } %></td>
                 </tr>
             <% }) %>
-            <% if (!shifts.length) { %><tr><td colspan="<%= seePay ? 6 : 4 %>" class="empty">No completed shifts yet.</td></tr><% } %>
+            <% if (!shifts.length) { %><tr><td colspan="<%= seePay ? 7 : 5 %>" class="empty">No completed shifts yet.</td></tr><% } %>
         </tbody>
         <tfoot>
             <tr>
                 <td colspan="<%= seePay ? 4 : 3 %>">Total</td>
                 <td class="num" id="totalHoursCell"><%= totalHours %></td>
                 <% if (seePay) { %><td class="num" id="totalPayoutCell">$<%= totalPayout %></td><% } %>
+                <td></td>
             </tr>
         </tfoot>
     </table>

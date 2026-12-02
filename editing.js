@@ -175,7 +175,7 @@ module.exports = function (app, getDb, wrap) {
                     hoursSum += hours;
                     paySum += amount;
                     shifts.push({
-                        inId: a.id, outId: b.id,
+                        inId: a.id, outId: b.id, _inUtc: a.timestamp, _outUtc: b.timestamp, _inLocal: a.local, _outLocal: b.local,
                         date: fmtDate(a.local),
                         time: fmtTime(a.local) + ' - ' + fmtTime(b.local),
                         hours: hours.toFixed(2),
@@ -193,6 +193,10 @@ module.exports = function (app, getDb, wrap) {
             }
         }
 
+        if (shifts.length) {
+            const fm = await require('./flags').flagsFor(db, shifts.map((x, i) => ({ empId, inId: x.inId, outId: x.outId, inUtc: x._inUtc, outUtc: x._outUtc, inLocal: x._inLocal, outLocal: x._outLocal }))).catch(() => new Map());
+            shifts.forEach(x => { x.flag = fm.get(x.outId) || null; delete x._inUtc; delete x._outUtc; delete x._inLocal; delete x._outLocal; });
+        }
         res.render('admin_shifts', {
             people, empId, emp, month,
             monthLabel: new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
@@ -204,6 +208,44 @@ module.exports = function (app, getDb, wrap) {
     }));
 
     const backTo = (empId, month) => '/admin/shifts?employeeId=' + empId + '&month=' + month;
+
+    // ---------- Address issues: save edits made on the pay sheet ----------
+    // Changed rows are checked like any other shift change, saved, and written to the audit log automatically.
+    app.post('/admin/shifts/fix', wrap(async (req, res) => {
+        if (needAdmin(req, res)) return;
+        const db = await database();
+        const b = req.body || {};
+        const empId = parseInt(b.employeeId, 10);
+        const q = '?employeeId=' + empId + '&from=' + encodeURIComponent(String(b.from || '')) + '&to=' + encodeURIComponent(String(b.to || '')) + (b.describe ? '&describe=' + encodeURIComponent(String(b.describe).slice(0, 80)) : '');
+        const done = (msg, fix) => { req.session.printMsg = msg; return res.redirect('/timecards/print' + q + (fix ? '&fix=1' : '')); };
+        if (!(await allowed(db, req, empId))) return done("You can't change that employee's timecard.");
+        const raw = b.rows || {};
+        const rows = Array.isArray(raw) ? raw : Object.values(raw);
+        const target = await db.get('SELECT id, name FROM employees WHERE id = ?', [empId]);
+        const todo = [];
+        for (const r of rows) {
+            const inId = parseInt(r.inId, 10), outId = parseInt(r.outId, 10);
+            const shift = await loadShift(db, inId, outId);
+            if (!shift || shift.empId !== empId) return done('A shift on this sheet changed while you were editing. Open Address issues again.', true);
+            const start = String(r.start || ''), end = String(r.end || '');
+            if (start === toInput(shift.inRow.local) && end === toInput(shift.outRow.local)) continue;      // unchanged
+            const span = await checkSpan(db, empId, start, end, [inId, outId]);
+            if (span.error) return done(fmtDate(shift.inRow.local) + ': ' + span.error + ' Nothing was saved.', true);
+            todo.push({ inId, outId, span, before: fmtStamp(shift.inRow.local) + ' to ' + fmtTime(shift.outRow.local) });
+        }
+        if (!todo.length) return done('No changes were made.');
+        await db.run('BEGIN');
+        try {
+            for (const t of todo) {
+                await db.run('UPDATE logs SET timestamp = ? WHERE id = ?', [t.span.startUtc, t.inId]);
+                await db.run('UPDATE logs SET timestamp = ? WHERE id = ?', [t.span.endUtc, t.outId]);
+                await audit(db, req, target, 'EDIT_SHIFT',
+                    'Changed shift ' + t.before + ' to ' + fmtStamp(t.span.startLocal) + ' to ' + fmtTime(t.span.endLocal), 'Adjusted on the pay sheet (Address issues)');
+            }
+            await db.run('COMMIT');
+        } catch (err) { await db.run('ROLLBACK'); throw err; }
+        done(todo.length + (todo.length === 1 ? ' shift was' : ' shifts were') + ' updated and added to the audit log.');
+    }));
 
     // ---------- Add a shift ----------
     app.post('/admin/shifts/add', wrap(async (req, res) => {
