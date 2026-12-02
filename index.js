@@ -519,6 +519,7 @@ require('./benchskills')(app, () => db, wrap);
 require('./benchpickup')(app, () => db, wrap);
 require('./ticketimport')(app, () => db, wrap, express);
 require('./profile')(app, () => db, wrap);
+require('./certs')(app, () => db, wrap);
 require('./autoclock')(app, () => db, wrap);
 require('./period').mount(app, () => db, wrap);
 require('./signatures').mount(app, () => db, wrap);
