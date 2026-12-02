@@ -172,28 +172,41 @@ function periodWindows(periods, table) {
 }
 // This student's clock-in windows for a school day, or null when the rules do not apply (managers, no periods on the account,
 // no period times saved for the school yet, a day off). { windows: [{ start, end, label }], site }
-async function personalWindows(db, employeeId, info) {
+async function personalWindows(db, employeeId, info, opts = {}) {
     if (!info || !info.school) return null;
-    const emp = await db.get('SELECT is_admin, is_district, periods FROM employees WHERE id = ?', [employeeId]);
-    if (!emp || emp.is_admin || emp.is_district) return null;
+    const cache = opts.cache || null;
+    let emp = cache ? cache.emp.get(employeeId) : undefined;
+    if (emp === undefined) { emp = (await db.get('SELECT is_admin, is_district, periods FROM employees WHERE id = ?', [employeeId])) || false; if (cache) cache.emp.set(employeeId, emp); }
+    if (!emp || emp.is_district || (emp.is_admin && !opts.includeAdmins)) return null;
     const periods = parsePeriods(emp.periods);
     if (!periods.length) return null;
-    const a = await getAssignment(db, employeeId);
-    if (a === 'none') return null;
-    const m = /^site:(\d+)$/.exec(a);
-    const sites = m ? await db.all('SELECT id, name FROM sites WHERE id = ?', [parseInt(m[1], 10)])
-        : await db.all('SELECT DISTINCT s.id, s.name FROM memberships x JOIN sites s ON s.id = x.site_id WHERE x.employee_id = ?', [employeeId]);
-    const windows = [], names = [];
+    let sites = cache ? cache.sites.get(employeeId) : undefined;
+    if (sites === undefined) {
+        const a = await getAssignment(db, employeeId);
+        if (a === 'none') sites = [];
+        else {
+            const m = /^site:(\d+)$/.exec(a);
+            sites = m ? await db.all('SELECT id, name FROM sites WHERE id = ?', [parseInt(m[1], 10)])
+                : await db.all('SELECT DISTINCT s.id, s.name FROM memberships x JOIN sites s ON s.id = x.site_id WHERE x.employee_id = ?', [employeeId]);
+        }
+        if (cache) cache.sites.set(employeeId, sites);
+    }
+    const windows = [], names = [], slots = [], siteIds = [];
     for (const st of sites) {
-        const bell = await getBell(db, st.id);
+        let bell = cache ? cache.bell.get(st.id) : undefined;
+        if (!bell) { bell = await getBell(db, st.id); if (cache) cache.bell.set(st.id, bell); }
         const table = (info.early && Object.keys(bell.er).length) ? bell.er : bell.reg;
         const w = periodWindows(periods, table);
-        if (w.length) { windows.push(...w); names.push(st.name); }
+        if (w.length) {
+            windows.push(...w); names.push(st.name); siteIds.push(st.id);
+            for (const k of sortKeys(periods)) if (table[k] && !slots.some(x => x.k === k)) slots.push({ k, start: table[k][0], end: table[k][1] });
+        }
     }
     if (!windows.length) return null;
     windows.sort((x, y) => toMin(x.start) - toMin(y.start));
-    return { windows, site: names.join(', ') };
+    return { windows, site: names.join(', '), slots, siteIds };
 }
+const personalCache = () => ({ emp: new Map(), sites: new Map(), bell: new Map() });
 const compressPeriods = keys => {
     const a = sortKeys(keys), out = [];
     for (let i = 0; i < a.length;) { let j = i; while (j + 1 < a.length && ORDER[a[j + 1]] === ORDER[a[j]] + 1) j++; out.push(j > i ? a[i] + '-' + a[j] : a[i]); i = j + 1; }
@@ -327,18 +340,30 @@ async function monthView(db, session, monthStr, dateStr) {
     const isMgr = session.admin === 1;
     const people = isMgr ? await calendarPeople(db, session) : null;
     const mine = isMgr ? null : await configsFor(db, session.userID);
+    const cache = personalCache();
     const cells = [];
     for (let i = 0; i < first.getUTCDay(); i++) cells.push(null);
     for (let d = 1; d <= nDays; d++) {
         const date = month + '-' + String(d).padStart(2, '0'), dow = new Date(Date.UTC(Y, M - 1, d)).getUTCDay();
         const info = dayInfo(date, dow, cal, year, extra);
         const c = { date, d, dow, school: info.school, early: !!info.early, note: info.note || '', label: info.school ? (info.early ? 'Early release' : '') : (info.kind === 'WEEKEND' ? '' : (info.note || KIND_NAMES[info.kind] || 'No school')), today: date === nowParts.date, weekend: dow === 0 || dow === 6, bySchool: [], window: '' };
+        c.blocks = []; c.count = 0;
         if (info.school) {
             if (isMgr) {
-                const counts = new Map();
-                for (const p of people) { const ws = p.cfgs.map(cf => windowFor(cf, dow, info)).filter(Boolean); if (!ws.length) continue; for (const st of p.sites) counts.set(st.name, (counts.get(st.name) || 0) + 1); }
-                c.bySchool = [...counts].map(([name, n]) => ({ name, n })).sort((a, b) => a.name.localeCompare(b.name));
-            } else { const w = spanOf(mine.map(x => windowFor(x.cfg, dow, info)).filter(Boolean)); c.window = short(w); }
+                const blocks = new Map(), who = new Set();
+                for (const p of people) {
+                    const pw = await personalWindows(db, p.id, info, { cache, includeAdmins: true });
+                    if (!pw) continue;
+                    who.add(p.id);
+                    for (const w of pw.windows) { const k = w.start + '|' + w.end; blocks.set(k, (blocks.get(k) || 0) + 1); }
+                }
+                c.count = who.size;
+                c.blocks = [...blocks].map(([k, n]) => { const [a, z] = k.split('|'); return { a, z, text: short([a, z]), n }; }).sort((x, y) => toMin(x.a) - toMin(y.a) || toMin(x.z) - toMin(y.z));
+            } else {
+                const pw = await personalWindows(db, session.userID, info, { cache, includeAdmins: true });
+                if (pw) c.window = pw.windows.map(w => short([w.start, w.end])).join(', ');
+                else { const w = spanOf(mine.map(x => windowFor(x.cfg, dow, info)).filter(Boolean)); c.window = short(w); }
+            }
         }
         cells.push(c);
     }
@@ -347,13 +372,39 @@ async function monthView(db, session, monthStr, dateStr) {
     let detail = null;
     if (isMgr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') && dateStr.slice(0, 7) === month) {
         const dow = new Date(dateStr + 'T12:00:00Z').getUTCDay(), info = dayInfo(dateStr, dow, cal, year, extra);
-        const groups = new Map();
-        for (const p of people) {
-            const ws = info.school ? p.cfgs.map(cf => windowFor(cf, dow, info)).filter(Boolean) : [];
-            const row = { name: p.name, manager: p.manager, window: ws.length ? windowText(spanOf(ws)) : (info.school ? 'Not scheduled' : 'Off') };
-            for (const st of p.sites) { if (!groups.has(st.name)) groups.set(st.name, []); groups.get(st.name).push(row); }
+        const groups = new Map(), unscheduled = [];
+        if (info.school) {
+            for (const p of people) {
+                const pw = await personalWindows(db, p.id, info, { cache, includeAdmins: true });
+                if (!pw) { if (!p.manager) unscheduled.push({ name: p.name, sites: p.sites.map(x => x.name).join(', ') }); continue; }
+                const g = await bellGroup(db, pw.siteIds[0]);
+                const key = g ? g.title : pw.site;
+                if (!groups.has(key)) groups.set(key, { title: key, people: [] });
+                groups.get(key).people.push({ name: p.name, manager: p.manager, pw });
+            }
         }
-        detail = { date: dateStr, day: DAYS[dow], school: info.school, early: !!info.early, note: info.note || (info.school ? '' : (info.kind === 'WEEKEND' ? 'Weekend' : KIND_NAMES[info.kind] || '')), groups: [...groups].sort((a, b) => a[0].localeCompare(b[0])).map(([name, rows]) => ({ name, rows: rows.sort((a, b) => (b.manager - a.manager) || a.name.localeCompare(b.name)) })) };
+        const out = [];
+        for (const g of [...groups.values()].sort((x, y) => x.title.localeCompare(y.title))) {
+            // by time: each part of the day that has someone on it
+            const bySlot = SLOTS.map(sl => {
+                const here = g.people.filter(x => x.pw.slots.some(z => z.k === sl.k));
+                if (!here.length) return null;
+                const t = here[0].pw.slots.find(z => z.k === sl.k);
+                return { label: sl.label, time: fmt12(t.start) + ' to ' + fmt12(t.end), _a: toMin(t.start), people: here.map(x => x.name + (x.manager ? ' (manager)' : '')).sort() };
+            }).filter(Boolean).sort((x, y) => x._a - y._a);
+            // timeline: one bar per window
+            let lo = 24 * 60, hi = 0;
+            g.people.forEach(x => x.pw.windows.forEach(w => { lo = Math.min(lo, toMin(w.start)); hi = Math.max(hi, toMin(w.end)); }));
+            lo = Math.floor(lo / 60) * 60; hi = Math.ceil(hi / 60) * 60; const span = Math.max(hi - lo, 60);
+            const ticks = []; for (let m = lo; m <= hi; m += 60) ticks.push({ label: fmt12(String(Math.floor(m / 60)).padStart(2, '0') + ':00').replace(':00', ''), left: ((m - lo) / span * 100).toFixed(2) });
+            const rows = g.people.sort((x, y) => (toMin(x.pw.windows[0].start) - toMin(y.pw.windows[0].start)) || x.name.localeCompare(y.name)).map(x => ({
+                name: x.name, manager: x.manager,
+                text: x.pw.windows.map(w => fmt12(w.start) + ' to ' + fmt12(w.end)).join(' and '),
+                bars: x.pw.windows.map(w => ({ left: ((toMin(w.start) - lo) / span * 100).toFixed(2), width: ((toMin(w.end) - toMin(w.start)) / span * 100).toFixed(2), tip: w.label + ' (' + fmt12(w.start) + ' to ' + fmt12(w.end) + ')' }))
+            }));
+            out.push({ title: g.title, count: g.people.length, bySlot, rows, ticks });
+        }
+        detail = { date: dateStr, day: DAYS[dow], school: info.school, early: !!info.early, note: info.note || (info.school ? '' : (info.kind === 'WEEKEND' ? 'Weekend' : KIND_NAMES[info.kind] || '')), groups: out, unscheduled };
     }
     const title = new Date(Date.UTC(Y, M - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
     return { month, title, prev, next, cells, isMgr, detail, DAYS };

@@ -5,11 +5,28 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Calendar - Timecard Portal</title>
     <%- headTags %>
+    <style>
+        .calc .blk { display: block; font-size: 11px; line-height: 1.35; white-space: nowrap; }
+        .calc .blk b { margin-left: 4px; }
+        .calc .more, .calc .cnt { font-size: 10px; color: var(--muted); }
+        .calc .cnt { margin-top: auto; font-weight: 600; }
+        @media (max-width: 700px) { .calc .blk, .calc .more { display: none; } .calc .cnt { font-size: 10px; } }
+        .tl { margin: 6px 0 4px; }
+        .tl .row { display: grid; grid-template-columns: 150px 1fr; gap: 10px; align-items: center; min-height: 30px; }
+        .tl .who { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tl .track { position: relative; height: 22px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+        .tl .bar { position: absolute; top: 2px; bottom: 2px; background: var(--accent); border-radius: 4px; opacity: .9; }
+        .tl .axis { position: relative; height: 18px; margin-left: 160px; }
+        .tl .axis span { position: absolute; transform: translateX(-50%); font-size: 11px; opacity: .7; white-space: nowrap; }
+        .tl .axis span:last-child { transform: translateX(-100%); }
+        .tl .grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+        @media (max-width: 640px) { .tl .row { grid-template-columns: 90px 1fr; } .tl .axis { margin-left: 100px; } }
+    </style>
 </head>
 <body>
     <%- include('partials/nav') %>
     <h1>Calendar</h1>
-    <p class="sub">The Kalispell Public Schools calendar<%= isMgr ? ' with who is scheduled at each school. Click a day to see every person.' : ' with your clock-in hours.' %> <a href="/schedule">Show the list view</a>.</p>
+    <p class="sub">The Kalispell Public Schools calendar<%= isMgr ? ' with who is working when. Each day lists the shifts and how many people are on them. Click a day to see exactly who.' : ' with your shifts.' %> <a href="/schedule">Show the list view</a>.</p>
 
     <div class="panel">
         <div class="calnav">
@@ -27,27 +44,39 @@
                 <% } else { %><div class="<%= cls %>" role="gridcell"><% } %>
                     <span class="dn"><%= c.d %></span>
                     <% if (c.label) { %><span class="tag"><%= c.label %></span><% } %>
-                    <% c.bySchool.forEach(s => { %><span class="sc"><%= s.name.replace(/ (High )?School$/, '') %> <b><%= s.n %></b></span><% }) %>
-                    <% if (c.bySchool.length) { %><span class="mini"><%= c.bySchool.reduce((a, s) => a + s.n, 0) %> people</span><% } %>
+                    <% c.blocks.slice(0, 4).forEach(b => { %><span class="blk"><%= b.text %> <b><%= b.n %></b></span><% }) %>
+                    <% if (c.blocks.length > 4) { %><span class="more">+<%= c.blocks.length - 4 %> more shifts</span><% } %>
+                    <% if (c.count) { %><span class="cnt"><%= c.count %> people working</span><% } %>
                     <% if (c.window) { %><span class="win"><%= c.window %></span><% } %>
                 <%- isMgr && c.school ? '</a>' : '</div>' %>
                 <% } %>
             <% }) %>
         </div>
-        <p class="hint">Shaded days have no school. "Early release" days use the shorter hours. Numbers are how many people are scheduled at each school that day.</p>
+        <p class="hint">Shaded days have no school. "Early release" days use the shorter hours. Each line is a shift (when people can clock in) and the number is how many people are on it.</p>
     </div>
 
     <% if (detail) { %>
     <div class="panel" id="detail">
         <h3><%= detail.day %>, <%= detail.date %><%= detail.early ? ' · Early release' : '' %><%= detail.note ? ' · ' + detail.note : '' %></h3>
-        <% if (!detail.groups.length) { %><p class="hint">No accounts to show.</p><% } %>
+        <% if (!detail.groups.length && !detail.unscheduled.length) { %><p class="hint">Nobody is scheduled this day.</p><% } %>
         <% detail.groups.forEach(g => { %>
-            <h4 class="permhead"><%= g.name %> <span class="dim">(<%= g.rows.length %>)</span></h4>
+            <h4 class="permhead"><%= g.title %> <span class="dim">(<%= g.count %> working)</span></h4>
             <div class="table-wrap"><table>
-                <thead><tr><th>Person</th><th>Clock in between</th></tr></thead>
-                <tbody><% g.rows.forEach(r => { %><tr><td><%= r.name %><%= r.manager ? ' (manager)' : '' %></td><td><%= r.window %></td></tr><% }) %></tbody>
+                <thead><tr><th>Shift</th><th>Time</th><th>Who is working</th></tr></thead>
+                <tbody><% g.bySlot.forEach(s => { %><tr><td><%= s.label %></td><td><%= s.time %></td><td><%= s.people.join(', ') %></td></tr><% }) %></tbody>
             </table></div>
+            <div class="tl" role="img" aria-label="Timeline of who is working at <%= g.title %>">
+                <div class="axis"><% g.ticks.forEach(t => { %><span style="left:<%= t.left %>%"><%= t.label %></span><% }) %></div>
+                <% g.rows.forEach(r => { %>
+                <div class="row"><div class="who" title="<%= r.name %>: <%= r.text %>"><%= r.name %></div>
+                    <div class="track"><% g.ticks.forEach(t => { %><span class="grid" style="left:<%= t.left %>%"></span><% }) %><% r.bars.forEach(b => { %><span class="bar" style="left:<%= b.left %>%;width:<%= b.width %>%" title="<%= b.tip %>"></span><% }) %></div></div>
+                <% }) %>
+            </div>
         <% }) %>
+        <% if (detail.unscheduled.length) { %>
+            <h4 class="permhead">No shift assigned <span class="dim">(<%= detail.unscheduled.length %>)</span></h4>
+            <p class="hint"><%= detail.unscheduled.map(u => u.name).join(', ') %>. Assign them a shift on <a href="/admin/schedules">Clock-in schedules</a>.</p>
+        <% } %>
     </div>
     <% } %>
 </body>
